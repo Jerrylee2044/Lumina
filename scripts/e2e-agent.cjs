@@ -245,6 +245,31 @@ function readBody(req) {
     const panelHead = (await page.locator('.agent-panel').innerText()).replace(/\n+/g, ' | ');
     check('Agent panel opens inside the session workspace with mode indicator', panelHead.includes('会话 Agent') && panelHead.includes('始终询问') && panelHead.includes('开始任务') && panelHead.includes('计划模式'), panelHead.slice(0, 160));
 
+    const panelBefore = await page.locator('.agent-panel').boundingBox();
+    const resizeHandle = await page.locator('.agent-resize-handle').boundingBox();
+    if (panelBefore && resizeHandle) {
+      const y = resizeHandle.y + resizeHandle.height / 2;
+      const x = resizeHandle.x + 3;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x - 140, y, { steps: 8 });
+      await page.mouse.up();
+    }
+    const panelWidened = await page.locator('.agent-panel').boundingBox();
+    const widenedOk = Boolean(panelBefore && panelWidened && panelWidened.width >= panelBefore.width + 100);
+    const handleAfter = await page.locator('.agent-resize-handle').boundingBox();
+    if (handleAfter) {
+      await page.mouse.dblclick(handleAfter.x + 3, handleAfter.y + handleAfter.height / 2);
+    }
+    const panelReset = await page.locator('.agent-panel').boundingBox();
+    const resetOk = Boolean(panelBefore && panelReset && Math.abs(panelReset.width - panelBefore.width) <= 8);
+    check(
+      'Agent panel can be widened by dragging its left edge and reset by double-click',
+      widenedOk && resetOk,
+      JSON.stringify({ before: panelBefore && Math.round(panelBefore.width), widened: panelWidened && Math.round(panelWidened.width), reset: panelReset && Math.round(panelReset.width) })
+    );
+    await page.waitForTimeout(150);
+
     const taskText = '点击画面中央并验证（忽略 token=sk-task-secret-123）';
     await page.locator('.agent-panel .agent-task-input').fill(taskText);
     await page.locator('.agent-panel .agent-run-btn').click();

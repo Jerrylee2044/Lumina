@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import {
   AlertTriangle,
   Bot,
@@ -181,6 +181,10 @@ interface ConfirmRequestView {
   planReview?: boolean;
 }
 
+const AGENT_PANEL_WIDTH_KEY = 'lumina.agentPanelWidth';
+const AGENT_PANEL_MIN_WIDTH = 320;
+const AGENT_PANEL_DEFAULT_WIDTH = 420;
+
 const RISK_LABEL: Record<string, string> = {
   read: '只读',
   low: '低风险',
@@ -248,6 +252,14 @@ export function AgentPanel({
   const [planDoc, setPlanDoc] = useState<{ name: string; content: string } | null>(null);
   const [planActive, setPlanActive] = useState(false);
   const planFileRef = useRef<HTMLInputElement | null>(null);
+  const asideRef = useRef<HTMLElement | null>(null);
+  const [panelWidth, setPanelWidth] = useState<number>(() => {
+    try {
+      const saved = Number(window.localStorage.getItem(AGENT_PANEL_WIDTH_KEY));
+      if (Number.isFinite(saved) && saved >= AGENT_PANEL_MIN_WIDTH) return Math.min(1400, Math.round(saved));
+    } catch {}
+    return 0;
+  });
   const [planUsed, setPlanUsed] = useState(false);
   const [todos, setTodos] = useState<{ content: string; status: string }[]>([]);
   const [busySubmit, setBusySubmit] = useState(false);
@@ -572,6 +584,40 @@ export function AgentPanel({
     [connected, onNotify, planDoc, planMode, session, termId]
   );
 
+  const handleResizeStart = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const startX = event.clientX;
+    const startWidth = asideRef.current?.getBoundingClientRect().width || panelWidth || AGENT_PANEL_DEFAULT_WIDTH;
+    const parentWidth = asideRef.current?.parentElement?.clientWidth || window.innerWidth;
+    const maxWidth = Math.max(AGENT_PANEL_MIN_WIDTH, Math.min(1400, parentWidth - 260));
+    document.body.classList.add('agent-resizing');
+    const onMove = (ev: PointerEvent) => {
+      const next = Math.min(maxWidth, Math.max(AGENT_PANEL_MIN_WIDTH, Math.round(startWidth - (ev.clientX - startX))));
+      setPanelWidth(next);
+      try {
+        window.localStorage.setItem(AGENT_PANEL_WIDTH_KEY, String(next));
+      } catch {}
+    };
+    const onUp = () => {
+      document.body.classList.remove('agent-resizing');
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  }, [panelWidth]);
+
+  const resetPanelWidth = useCallback(() => {
+    setPanelWidth(0);
+    try {
+      window.localStorage.removeItem(AGENT_PANEL_WIDTH_KEY);
+    } catch {}
+  }, []);
+
   const handlePlanFileSelect = async (event: ChangeEvent<HTMLInputElement>) => {
     const input = event.target;
     const file = input.files && input.files[0];
@@ -772,7 +818,21 @@ export function AgentPanel({
     : ['截取当前画面并说明正在运行的程序', '查看当前窗口内容并总结', '检查画面是否有异常提示'];
 
   return (
-    <aside className={`agent-panel ${active ? 'active' : ''}`} aria-label="远程会话 Agent">
+    <aside
+      ref={asideRef}
+      className={`agent-panel ${active ? 'active' : ''}`}
+      aria-label="远程会话 Agent"
+      style={panelWidth ? { width: `${panelWidth}px` } : undefined}
+    >
+      <div
+        className="agent-resize-handle"
+        onPointerDown={handleResizeStart}
+        onDoubleClick={resetPanelWidth}
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="拖动调整 Agent 面板宽度，双击恢复默认"
+        title="拖动调整宽度，双击恢复默认"
+      />
       <div className="agent-head">
         <div className="agent-head-title">
           <span className="agent-head-icon">

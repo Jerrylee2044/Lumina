@@ -595,10 +595,44 @@
 
 /* XYCode-style chat transcript + bottom composer layout */
 .agent-panel {
-  width: 384px;
+  width: 420px;
   padding: 0;
   gap: 0;
   background: var(--surface);
+  position: relative;
+}
+
+.agent-resize-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 7px;
+  cursor: col-resize;
+  z-index: 30;
+  touch-action: none;
+}
+
+.agent-resize-handle::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 2px;
+  border-radius: 2px;
+  background: transparent;
+  transition: background 0.15s ease;
+}
+
+.agent-resize-handle:hover::after,
+.agent-resizing .agent-resize-handle::after {
+  background: var(--accent-solid, #8b7bff);
+}
+
+body.agent-resizing {
+  cursor: col-resize !important;
+  user-select: none !important;
 }
 
 .agent-head {
