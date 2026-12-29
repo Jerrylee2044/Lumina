@@ -73,6 +73,24 @@ interface AgentTurnSnapshot {
   rollback?: AgentRollbackRecord | null;
 }
 
+function AgentLogList({ logs, boxRef }: { logs: AgentLogView[]; boxRef?: { current: HTMLDivElement | null } }) {
+  return (
+    <div className="agent-logs" ref={boxRef}>
+      {logs.map((item) => {
+        const level = String(item.level || 'info');
+        return (
+          <div key={item.id} className={`agent-log log-${level}`}>
+            <span className="agent-log-marker" aria-hidden="true" />
+            <span className="agent-log-time">{new Date(item.at).toLocaleTimeString('zh-CN', { hour12: false })}</span>
+            <span className="agent-log-level">{LOG_LEVEL_LABEL[level] || level}</span>
+            <span className="agent-log-text">{item.message}</span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 function AgentTurnHistoryView({ turn }: { turn: AgentTurnSnapshot }) {
   const statusLabel = STATUS_LABEL[turn.status] || turn.status;
   return (
@@ -137,14 +155,7 @@ function AgentTurnHistoryView({ turn }: { turn: AgentTurnSnapshot }) {
           {turn.logs.length > 0 && (
             <details className="agent-logs-details">
               <summary>执行日志（{turn.logs.length}）</summary>
-              <div className="agent-logs">
-                {turn.logs.map((item) => (
-                  <div key={item.id} className={`agent-log log-${item.level}`}>
-                    <span className="agent-log-time">{new Date(item.at).toLocaleTimeString('zh-CN', { hour12: false })}</span>
-                    <span className="agent-log-text">{item.message}</span>
-                  </div>
-                ))}
-              </div>
+              <AgentLogList logs={turn.logs} />
             </details>
           )}
           {turn.error ? (
@@ -184,6 +195,14 @@ interface ConfirmRequestView {
 const AGENT_PANEL_WIDTH_KEY = 'lumina.agentPanelWidth';
 const AGENT_PANEL_MIN_WIDTH = 320;
 const AGENT_PANEL_DEFAULT_WIDTH = 420;
+
+const LOG_LEVEL_LABEL: Record<string, string> = {
+  info: '信息',
+  warn: '警告',
+  error: '错误',
+  plan: '计划',
+  think: '思考',
+};
 
 const RISK_LABEL: Record<string, string> = {
   read: '只读',
@@ -1006,21 +1025,14 @@ export function AgentPanel({
         )}
 
         <section className="agent-section agent-log-section agent-timeline-card">
-          <div className="agent-section-title">执行日志</div>
-          <div className="agent-logs" ref={logBoxRef}>
-            {logs.length === 0 ? (
-              <div className="agent-empty">
-                {connected ? '任务开始后，观察、动作、确认与验证记录会在这里逐条呈现。' : '等待会话连接后即可启动 Agent。'}
-              </div>
-            ) : (
-              logs.map((item) => (
-                <div key={item.id} className={`agent-log log-${item.level}`}>
-                  <span className="agent-log-time">{new Date(item.at).toLocaleTimeString('zh-CN', { hour12: false })}</span>
-                  <span className="agent-log-text">{item.message}</span>
-                </div>
-              ))
-            )}
-          </div>
+          <div className="agent-section-title">执行日志{logs.length > 0 ? `（${logs.length}）` : ''}</div>
+          {logs.length === 0 ? (
+            <div className="agent-empty">
+              {connected ? '任务开始后，观察、动作、确认与验证记录会在这里逐条呈现。' : '等待会话连接后即可启动 Agent。'}
+            </div>
+          ) : (
+            <AgentLogList logs={logs} boxRef={logBoxRef} />
+          )}
         </section>
 
         {(result || error) && (
