@@ -65,8 +65,9 @@ function readBody(req) {
         }
       }
     }
-    const firstUser = messages.find((m) => m.role === 'user' && typeof m.content === 'string');
-    const task = firstUser ? firstUser.content : '';
+    const userMessages = messages.filter((m) => m.role === 'user' && typeof m.content === 'string');
+    const currentUser = userMessages[userMessages.length - 1];
+    const task = currentUser ? currentUser.content : '';
     if (task.includes('取消任务测试')) {
       // Hold the request open until cancelled by the runtime.
       req.on('close', () => {});
@@ -275,7 +276,7 @@ function readBody(req) {
         resultText.includes('720, 450') &&
         resultText.includes('已验证') &&
         resultText.includes('已完成') &&
-        resultText.includes('步骤计划与执行'),
+        (resultText.includes('工具调用与执行') || resultText.includes('步骤计划与执行')),
       resultText.slice(0, 220)
     );
     /* ---------------- Export execution logs ---------------- */
@@ -347,6 +348,18 @@ function readBody(req) {
       'ui_snapshot returns grid screenshot and gui_inspect returns cropped detail via real renderer bridge',
       harnessText.includes('ui_snapshot') && harnessText.includes('gui_inspect') && harnessText.includes('Harness 快照与局部放大完成') && requests.some((r) => (r.messages || []).some((m) => Array.isArray(m.content) && m.content.some((part) => part.type === 'text' && String(part.text || '').includes('局部放大')))),
       harnessText.slice(0, 200)
+    );
+    const multiTurnText = (await page.locator('.agent-panel').innerText()).replace(/\n+/g, ' | ');
+    const markdownViews = await page.locator('.agent-panel .agent-md').count();
+    const turnCount = await page.locator('.agent-panel .agent-turn-history').count();
+    check(
+      'previous questions and answers remain visible as conversation turns with Markdown result rendering',
+      multiTurnText.includes('目标位置已点击') &&
+        multiTurnText.includes('取消任务测试') &&
+        multiTurnText.includes('Harness 快照与局部放大完成') &&
+        turnCount >= 1 &&
+        markdownViews >= 1,
+      JSON.stringify({ turnCount, markdownViews, sample: multiTurnText.slice(-180) })
     );
 
     /* ---------------- Audit JSONL + redaction ---------------- */

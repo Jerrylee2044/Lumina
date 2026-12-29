@@ -540,6 +540,7 @@ export interface LuminaApi {
     mcpInfo: () => Promise<{ enabled: boolean; url?: string; infoPath?: string | null }>;
     audit: (limit?: number) => Promise<any[]>;
     extractPlan: (data: Uint8Array, name?: string) => Promise<{ ok: boolean; text?: string; format?: string; error?: string }>;
+    clearHistory: (sessionId: string) => Promise<{ ok: boolean }>;
     onEvent: (cb: (event: any) => void) => () => void;
     onUiRequest: (cb: (request: { requestId: string; sessionId: string; tool: string; args: any }) => void) => () => void;
     onUiCancel: (cb: (event: { requestId: string; sessionId: string }) => void) => () => void;

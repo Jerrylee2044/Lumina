@@ -2,7 +2,7 @@
 
 本文档面向参与 Lumina 开发与维护的工程师，覆盖环境准备、架构与模块地图、Agent 运行时约定、安全规则、测试体系、打包发布流程和常见调试方法。面向用户的安装与使用说明见根目录 [README.md](../README.md)，版本演进与问题排查记录见 [DEVELOPMENT_LOG.md](DEVELOPMENT_LOG.md)。
 
-> 当前版本：v1.8.2（2026-12-24）。项目开发目录：`/home/jerrylee/Project/Lumina`（Git 仓库）。
+> 当前版本：v1.9.0（2026-12-29）。项目开发目录：`/home/jerrylee/Project/Lumina`（Git 仓库）。
 
 ## 1. 快速开始
 
@@ -194,6 +194,8 @@ User → AgentPanel → window.lumina.agent.start (IPC)
 - **消息顺序**：assistant 的 `tool_calls` 之后必须先连续追加所有 `tool` 结果，再追加截图等 `user` 视觉消息，否则 OpenAI 兼容接口可能返回 400。
 - **坐标**：模型使用最近截图的图像像素坐标；`runtime` 用 `screenshotToRemote` 转远程分辨率，渲染层再按画布矩形映射。任何坐标动作前必须有最近完整截图；`gui_inspect` 局部放大不改变映射。
 - **自动验证**：`ACT_TOOL_RE` 动作后默认重新观察；GUI 动作优先通过 `FrameRing` 帧差（均值或明显变化像素占比）与 `wait_change_ms` 判断 `changed`；连续 6 次无变化触发无进展停止。`ssh_exec` 以退出码与结果验证。
+- **多轮上下文**：`AgentManager.histories` 按 sessionId 保存最近 12 条 user/assistant 文本（总长约 24000 字符），新任务启动时传给 `AgentRuntime` 作为历史消息；`agent:clear-history` 在「清空对话」时清理。UI 用 `AgentTurnSnapshot` 保留每轮提问、思考、工具调用、日志与结果。
+- **思考与结果展示**：流式 `delta.reasoning_content` 通过 `thinking` 事件实时推送，非流式 `message.reasoning_content` 也会发出；结果由 `MarkdownView` 安全渲染（标题/列表/代码块/表格/引用/链接/行内代码），不再直接输出纯文本。
 - **上下文压缩**：超过阈值（默认约 32k 字符，至少 3 步）调用模型生成交接摘要，保留用户任务与最近消息，维持 tool 配对；失败回退确定性裁剪（`compactMessages`，最多保留最近 2 张截图、工具输出截断、总上限约 48k 字符）。
 - **Plan 模式**：只允许白名单只读工具/只读命令；`exit_plan_mode` 弹出计划审阅确认，批准后退出计划模式，拒绝可带反馈；计划审批与普通动作确认都使用 `createConfirmBinding` 哈希绑定，确认后内容变化必须拒绝执行。
 - **变更方案流程**：`agent.start` 可携带 `changePlan: { name, content }`（限制 200 KB 文本）；上传支持文本方案与 Word `.docx`（渲染进程读取文件字节，经 `agent:extract-plan` 在 `electron/agent/plan-doc.cjs` 中解析 ZIP 与 `word/document.xml` 提取正文）；存在方案时强制开启计划模式并把方案全文注入用户消息与系统提示，要求先只读核查并通过 `exit_plan_mode` 提交逐条实施命令，批准后才执行。批准后 `evaluatePolicy` 以 `allowHighRiskConfirm` 将 `ssh_exec` 高风险分类转为 `highRisk` + `requiresConfirm`（仅限该流程，默认仍硬拦截）；高风险确认被拒绝或未通过时抛出 `AgentStopError('high_risk_aborted')` 立即中断任务。

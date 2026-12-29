@@ -541,6 +541,7 @@ function registerIpc() {
       : { enabled: false, infoPath: null }
   );
   register('agent:audit', (_event, limit) => agentManager.auditLog(limit));
+  register('agent:clear-history', (_event, sessionId) => agentManager.clearHistory(sessionId));
   register('agent:extract-plan', (_event, input, name) => {
     try {
       const { extractPlanDocument } = require('./agent/plan-doc.cjs');

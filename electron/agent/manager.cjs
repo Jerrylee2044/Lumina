@@ -26,6 +26,7 @@ class AgentManager {
     this.confirms = new Map();
     this.sessions = new Map();
     this.lastStates = new Map();
+    this.histories = new Map();
     this.rollbacks = new Map();
     this.rollbackPath = path.join(userDataDir || os.tmpdir(), 'agent-rollbacks.json');
     this.guiBridge = new RendererGuiBridge({ send: this.send });
@@ -203,8 +204,34 @@ class AgentManager {
 
   unregisterSession(sessionId) {
     const id = String(sessionId || '').trim();
-    if (id) this.sessions.delete(id);
+    if (id) {
+      this.sessions.delete(id);
+      this.histories.delete(id);
+    }
     return { ok: true };
+  }
+
+  clearHistory(sessionId) {
+    const id = String(sessionId || '').trim();
+    if (id) this.histories.delete(id);
+    return { ok: true };
+  }
+
+  _appendHistory(sessionId, userText, assistantText) {
+    const id = String(sessionId || '').trim();
+    if (!id) return;
+    const hist = this.histories.get(id) || [];
+    if (userText && userText.trim()) hist.push({ role: 'user', content: String(userText).slice(0, 12000) });
+    if (assistantText && assistantText.trim()) hist.push({ role: 'assistant', content: String(assistantText).slice(0, 8000) });
+    let total = 0;
+    const kept = [];
+    for (let i = hist.length - 1; i >= 0; i -= 1) {
+      const len = String(hist[i].content || '').length;
+      if (kept.length >= 12 || total + len > 24000) break;
+      total += len;
+      kept.unshift(hist[i]);
+    }
+    this.histories.set(id, kept);
   }
 
   activeSessions() {
@@ -408,6 +435,7 @@ class AgentManager {
       tracker,
       tools,
       audit,
+      history: this.histories.get(sessionId) || [],
       changePlan: options.changePlan || null,
       emit: emitToRenderer,
       confirm,
@@ -452,6 +480,19 @@ class AgentManager {
     runtime
       .run(task)
       .catch(() => {})
+      .then((runResult) => {
+        if (!runResult || typeof runResult !== 'object') return;
+        const historyTask = String(runResult.task || task || '').trim();
+        const planNote = options.changePlan && options.changePlan.content
+          ? `\n\n[已上传变更方案：${String(options.changePlan.name || '变更方案')}]\n${String(options.changePlan.content).slice(0, 4000)}`
+          : '';
+        let assistantText = String(runResult.result || '').trim();
+        if (!assistantText) {
+          if (runResult.status === 'error') assistantText = `任务未完成：${runResult.error || '未知错误'}`;
+          else if (runResult.status === 'cancelled') assistantText = '任务已取消';
+        }
+        this._appendHistory(sessionId, historyTask ? `${historyTask}${planNote}` : '', assistantText);
+      })
       .finally(() => {
         const active = this.runtimes.get(sessionId);
         if (active && active.taskId === taskId) this.runtimes.delete(sessionId);

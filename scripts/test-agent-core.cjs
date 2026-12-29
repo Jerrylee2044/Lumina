@@ -156,7 +156,7 @@ async function main() {
     }
 
     /* ---------------- runtime helpers ---------------- */
-    const makeRuntime = ({ script, handlers = {}, settings = {}, confirm, autoVerify = true, session = {}, timeoutOverrides = {}, decider = null, stream = false, tracker = null, changePlan = null }) => {
+    const makeRuntime = ({ script, handlers = {}, settings = {}, confirm, autoVerify = true, session = {}, timeoutOverrides = {}, decider = null, stream = false, tracker = null, changePlan = null, history = [] }) => {
       const calls = [];
       const events = [];
       const audits = [];
@@ -240,6 +240,7 @@ async function main() {
         tracker,
         tools,
         changePlan,
+        history,
         audit: { append: (entry) => audits.push(entry) },
         emit: (e) => events.push(e),
         confirm: confirm || (async () => ({ approved: true })),
@@ -1005,6 +1006,50 @@ async function main() {
           approvedCalls.length === 2 && approvedCalls[1].tool === 'ssh_exec' && approvedCalls[1].risk === 'high' &&
           approvedRun.calls.filter((c) => c.name === 'ssh_exec').length === 1,
         JSON.stringify({ status: approvedRes.status, confirms: approvedCalls.map((c) => `${c.tool}:${c.risk}`), calls: approvedRun.calls.map((c) => c.name) })
+      );
+    }
+
+    /* ---------------- runtime: multi-turn history and thinking events ---------------- */
+    {
+      const historyRun = makeRuntime({
+        script: [{ content: '已结合上一轮上下文回答。', toolCalls: [] }],
+        history: [
+          { role: 'user', content: '上一轮问题：检查磁盘使用率' },
+          { role: 'assistant', content: '上一轮回答：根分区使用率 80%' },
+        ],
+        settings: { safetyMode: 'full' },
+      });
+      const historyRes = await historyRun.runtime.run('那现在需要清理哪些目录？');
+      const sent = historyRun.modelCalls[0].messages;
+      const roles = sent.map((m) => m.role);
+      const orderOk =
+        roles[0] === 'system' &&
+        roles[1] === 'user' && String(sent[1].content).includes('上一轮问题') &&
+        roles[2] === 'assistant' && String(sent[2].content).includes('上一轮回答') &&
+        roles[3] === 'user' && String(sent[3].content).includes('那现在需要清理哪些目录');
+      check(
+        'runtime receives previous conversation turns as context for the next user question',
+        historyRes.status === 'done' && orderOk,
+        JSON.stringify({ status: historyRes.status, roles })
+      );
+
+      const thinkingRun = makeRuntime({
+        script: [
+          { reasoningContent: '先分析目标主机的系统状态，再决定下一步。', toolCalls: [{ name: 'ssh_system_status', args: {} }] },
+          { reasoningContent: '信息已经足够。', content: '总结完成。', toolCalls: [] },
+        ],
+        handlers: { ssh_system_status: () => ({ success: true, hostname: 'demo' }) },
+        settings: { safetyMode: 'full' },
+      });
+      const thinkingRes = await thinkingRun.runtime.run('检查主机状态');
+      const thinkingEvents = thinkingRun.events.filter((e) => e.type === 'thinking');
+      check(
+        'runtime emits thinking events for user-visible reasoning process',
+        thinkingRes.status === 'done' &&
+          thinkingEvents.length >= 2 &&
+          thinkingEvents.some((e) => e.step === 1 && String(e.text).includes('先分析目标主机')) &&
+          thinkingEvents.some((e) => e.step === 2 && String(e.text).includes('信息已经足够')),
+        JSON.stringify({ status: thinkingRes.status, events: thinkingEvents.map((e) => ({ step: e.step, text: String(e.text).slice(0, 20) })) })
       );
     }
 

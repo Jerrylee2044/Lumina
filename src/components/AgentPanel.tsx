@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import type { AgentRollbackRecord, AgentSafetyMode, Session, Settings } from '../types';
 import { errorMessage, formatClock } from '../lib/format';
+import { MarkdownView } from './MarkdownView';
 import { Modal } from './Modal';
 
 interface AgentPanelProps {
@@ -53,6 +54,118 @@ interface AgentLogView {
   level: string;
   message: string;
   at: number;
+}
+
+interface AgentTurnSnapshot {
+  id: string;
+  task: string;
+  taskId: string;
+  status: 'idle' | 'starting' | 'running' | 'done' | 'error' | 'cancelled';
+  steps: AgentStepView[];
+  logs: AgentLogView[];
+  thinking: string;
+  result: string;
+  error: string;
+  durationMs: number | null;
+  tokens: number | null;
+  startedAt: number | null;
+  planName?: string;
+  rollback?: AgentRollbackRecord | null;
+}
+
+function AgentTurnHistoryView({ turn }: { turn: AgentTurnSnapshot }) {
+  const statusLabel = STATUS_LABEL[turn.status] || turn.status;
+  return (
+    <div className="agent-turn agent-turn-history">
+      <div className="agent-message agent-message-user">
+        <span className="agent-message-avatar">
+          <MessageSquare size={13} />
+        </span>
+        <div className="agent-message-card">
+          <div className="agent-message-meta">
+            你 · 任务
+            {turn.planName && <span className="agent-turn-plan-tag">变更方案：{turn.planName}</span>}
+          </div>
+          <p>{turn.task}</p>
+        </div>
+      </div>
+      <div className="agent-message agent-message-assistant">
+        <span className="agent-message-avatar">
+          <Bot size={13} />
+        </span>
+        <div className="agent-turn-body">
+          <div className="agent-status-row">
+            <span className={`agent-status-pill status-${turn.status}`}>
+              {turn.status === 'done' ? <Check size={12} /> : <CircleDot size={12} />}
+              {statusLabel}
+            </span>
+            {turn.durationMs != null && (
+              <span className="agent-meta">
+                <Clock size={12} /> {formatClock(turn.durationMs)}
+              </span>
+            )}
+            {turn.tokens != null && <span className="agent-meta mono">{turn.tokens} tokens</span>}
+          </div>
+          {turn.thinking && (
+            <details className="agent-thinking">
+              <summary>思考过程</summary>
+              <pre>{turn.thinking}</pre>
+            </details>
+          )}
+          {turn.steps.length > 0 && (
+            <details className="agent-process">
+              <summary>工具调用（{turn.steps.length}）</summary>
+              <ol className="agent-steps">
+                {turn.steps.map((item) => (
+                  <li key={item.key} className={`agent-step step-${item.status}`}>
+                    <span className="agent-step-dot" />
+                    <div className="agent-step-copy">
+                      <strong>{item.title}</strong>
+                      <span>
+                        <code>{item.tool}</code>
+                        {item.executedIn === 'terminal' ? ' · 控制台' : ''}
+                        {item.risk ? ` · ${RISK_LABEL[item.risk] || item.risk}` : ''}
+                        {item.durationMs != null ? ` · ${item.durationMs} ms` : ''}
+                      </span>
+                      {item.error && <em>{item.error}</em>}
+                    </div>
+                  </li>
+                ))}
+              </ol>
+            </details>
+          )}
+          {turn.logs.length > 0 && (
+            <details className="agent-logs-details">
+              <summary>执行日志（{turn.logs.length}）</summary>
+              <div className="agent-logs">
+                {turn.logs.map((item) => (
+                  <div key={item.id} className={`agent-log log-${item.level}`}>
+                    <span className="agent-log-time">{new Date(item.at).toLocaleTimeString('zh-CN', { hour12: false })}</span>
+                    <span className="agent-log-text">{item.message}</span>
+                  </div>
+                ))}
+              </div>
+            </details>
+          )}
+          {turn.error ? (
+            <section className="agent-result agent-result-error">
+              <div className="agent-result-title">
+                <ShieldAlert size={14} /> 停止原因
+              </div>
+              <p>{turn.error}</p>
+            </section>
+          ) : turn.result ? (
+            <section className="agent-result">
+              <div className="agent-result-title">
+                <Check size={15} /> 任务结果
+              </div>
+              <MarkdownView content={turn.result} />
+            </section>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  );
 }
 
 interface ConfirmRequestView {
@@ -115,6 +228,10 @@ export function AgentPanel({
 }: AgentPanelProps) {
   const [task, setTask] = useState('');
   const [lastTask, setLastTask] = useState('');
+  const [turns, setTurns] = useState<AgentTurnSnapshot[]>([]);
+  const [thinking, setThinking] = useState('');
+  const [turnPlanName, setTurnPlanName] = useState('');
+  const thinkingStepRef = useRef<number>(-1);
   const [status, setStatus] = useState<'idle' | 'starting' | 'running' | 'done' | 'error' | 'cancelled'>('idle');
   const [taskId, setTaskId] = useState('');
   const [steps, setSteps] = useState<AgentStepView[]>([]);
@@ -143,6 +260,38 @@ export function AgentPanel({
   const transcriptRef = useRef<HTMLDivElement | null>(null);
   const sessionId = session.id;
   const connected = session.status === 'connected';
+  const liveRef = useRef({
+    task: '',
+    lastTask: '',
+    taskId: '',
+    status: 'idle' as AgentTurnSnapshot['status'],
+    steps: [] as AgentStepView[],
+    logs: [] as AgentLogView[],
+    thinking: '',
+    result: '',
+    error: '',
+    durationMs: null as number | null,
+    tokens: null as number | null,
+    startedAt: null as number | null,
+    planName: '',
+    rollback: null as AgentRollbackRecord | null,
+  });
+  liveRef.current = {
+    task,
+    lastTask,
+    taskId,
+    status,
+    steps,
+    logs,
+    thinking,
+    result,
+    error,
+    durationMs,
+    tokens,
+    startedAt,
+    planName: turnPlanName,
+    rollback,
+  };
 
   const effectiveMode: AgentSafetyMode =
     session.agentSafetyMode && session.agentSafetyMode !== 'inherit'
@@ -196,6 +345,8 @@ export function AgentPanel({
             setConfirmReq(null);
             setConfirmFeedback('');
             setTodos([]);
+            setThinking('');
+            thinkingStepRef.current = -1;
             setRollback(null);
             setRollbackOpen(false);
             setRollbackError('');
@@ -293,6 +444,16 @@ export function AgentPanel({
           setConfirmReq((cur) => (cur && cur.confirmId === event.confirmId ? null : cur));
           break;
         }
+        case 'thinking': {
+          const stepNo = Number(event.step) || 0;
+          const chunk = String(event.text || '');
+          if (chunk) {
+            const needsHeader = thinkingStepRef.current !== stepNo;
+            thinkingStepRef.current = stepNo;
+            setThinking((prev) => `${prev}${needsHeader ? `${prev ? '\n\n' : ''}【第 ${stepNo} 步】\n` : ''}${chunk}`);
+          }
+          break;
+        }
         case 'rollback': {
           if (event.record) setRollback(event.record as AgentRollbackRecord);
           break;
@@ -336,11 +497,37 @@ export function AgentPanel({
       }
       setBusySubmit(true);
       try {
+        const live = liveRef.current;
+        const hasLiveTurn = Boolean(live.lastTask || live.steps.length || live.logs.length || live.thinking || live.result || live.error);
+        if (hasLiveTurn) {
+          setTurns((prev) => [
+            ...prev,
+            {
+              id: live.taskId || `turn-${Date.now()}`,
+              task: live.lastTask || live.task || '任务',
+              taskId: live.taskId,
+              status: live.status,
+              steps: live.steps,
+              logs: live.logs,
+              thinking: live.thinking,
+              result: live.result,
+              error: live.error,
+              durationMs: live.durationMs,
+              tokens: live.tokens,
+              startedAt: live.startedAt,
+              planName: live.planName || undefined,
+              rollback: live.rollback,
+            },
+          ]);
+        }
         setLastTask(finalTask);
         setTask(finalTask);
         setStatus('starting');
         setSteps([]);
         setLogs([]);
+        setThinking('');
+        thinkingStepRef.current = -1;
+        setTurnPlanName(planDoc ? planDoc.name : '');
         setResult('');
         setError('');
         setConfirmReq(null);
@@ -349,8 +536,8 @@ export function AgentPanel({
         setRollback(null);
         setRollbackOpen(false);
         setRollbackError('');
-        setPlanActive(planMode);
-        setPlanUsed(planMode);
+        setPlanActive(planMode || Boolean(planDoc));
+        setPlanUsed(planMode || Boolean(planDoc));
         setDurationMs(null);
         setTokens(null);
         setStartedAt(Date.now());
@@ -551,6 +738,9 @@ export function AgentPanel({
     setTaskId('');
     setSteps([]);
     setLogs([]);
+    setThinking('');
+    setTurnPlanName('');
+    thinkingStepRef.current = -1;
     setResult('');
     setError('');
     setDurationMs(null);
@@ -558,12 +748,14 @@ export function AgentPanel({
     setStartedAt(null);
     setLastTask('');
     setTask('');
+    setTurns([]);
     setConfirmReq(null);
     setConfirmFeedback('');
     setTodos([]);
     setPlanActive(false);
     logSeqRef.current = 0;
-  }, [running]);
+    window.lumina.agent.clearHistory(session.id).catch(() => {});
+  }, [running, session.id]);
   const formattedArgs = useMemo(() => {
     if (!confirmReq) return '';
     try {
@@ -604,9 +796,9 @@ export function AgentPanel({
             type="button"
             className="icon-btn"
             onClick={resetConversation}
-            disabled={running || (!taskId && !logs.length && !steps.length && !result && !error)}
-            data-tooltip="新任务"
-            aria-label="新任务"
+            disabled={running || (!taskId && !logs.length && !steps.length && !thinking && !result && !error && turns.length === 0)}
+            data-tooltip="清空对话"
+            aria-label="清空对话"
           >
             <Plus size={15} />
           </button>
@@ -648,7 +840,7 @@ export function AgentPanel({
           </div>
         )}
 
-        {!lastTask && !running && logs.length === 0 && steps.length === 0 && !result && !error && (
+        {turns.length === 0 && !lastTask && !running && logs.length === 0 && steps.length === 0 && !result && !error && (
           <div className="agent-welcome">
             <span className="agent-welcome-icon">
               <Sparkles size={20} />
@@ -669,13 +861,20 @@ export function AgentPanel({
           </div>
         )}
 
+        {turns.map((turn) => (
+          <AgentTurnHistoryView key={turn.id} turn={turn} />
+        ))}
+
         {(task || lastTask) && (
           <div className="agent-message agent-message-user">
             <span className="agent-message-avatar">
               <MessageSquare size={13} />
             </span>
             <div className="agent-message-card">
-              <div className="agent-message-meta">你 · 任务</div>
+              <div className="agent-message-meta">
+                你 · 任务
+                {turnPlanName && <span className="agent-turn-plan-tag">变更方案：{turnPlanName}</span>}
+              </div>
               <p>{task || lastTask}</p>
             </div>
           </div>
@@ -693,6 +892,13 @@ export function AgentPanel({
             {tokens != null && <span className="agent-meta mono">{tokens} tokens</span>}
             {taskId && <span className="agent-meta mono agent-task-id">{taskId.slice(0, 8)}</span>}
           </div>
+        )}
+
+        {thinking && (
+          <details className="agent-thinking" open={running || status === 'error'}>
+            <summary>思考过程</summary>
+            <pre>{thinking}</pre>
+          </details>
         )}
 
         {todos.length > 0 && (
@@ -717,7 +923,7 @@ export function AgentPanel({
 
         {steps.length > 0 && (
           <section className="agent-section agent-timeline-card">
-            <div className="agent-section-title">步骤计划与执行</div>
+            <div className="agent-section-title">工具调用与执行（{steps.length}）</div>
             <ol className="agent-steps">
               {steps.map((item) => (
                 <li key={item.key} className={`agent-step step-${item.status}`}>
@@ -767,7 +973,7 @@ export function AgentPanel({
                 {error ? <ShieldAlert size={14} /> : <Check size={15} />}
                 {error ? '停止原因' : '任务结果'}
               </div>
-              <p>{error || result}</p>
+              {error ? <p>{error}</p> : <MarkdownView content={result} />}
             </section>
           </div>
         )}

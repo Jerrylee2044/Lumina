@@ -471,6 +471,7 @@ function createModelClient({ baseUrl, model, apiKey, fetchImpl, maxTokens = 2048
         if (!delta) return;
         if (typeof delta.reasoning_content === 'string' && delta.reasoning_content) {
           reasoningContent += delta.reasoning_content;
+          emit({ type: 'reasoning', text: delta.reasoning_content });
         }
         if (typeof delta.content === 'string' && delta.content) {
           content += delta.content;
@@ -593,6 +594,11 @@ class AgentRuntime {
     this.safetyMode = normalizeSafetyMode(this.settings.safetyMode);
     this.vision = this.settings.vision !== false;
     this.changePlan = normalizeChangePlan(deps.changePlan);
+    this.history = Array.isArray(deps.history)
+      ? deps.history
+          .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string' && m.content.trim())
+          .map((m) => ({ role: m.role, content: m.content }))
+      : [];
     this.planApproved = false;
     this.planMode = Boolean(this.settings.planMode) || Boolean(this.changePlan);
     this.autoCompact = this.settings.autoCompact !== false;
@@ -1022,6 +1028,7 @@ PLAN>>>
     }
     const messages = [
       { role: 'system', content: systemParts.join('\n\n') },
+      ...this.history,
       { role: 'user', content: userParts.join('\n\n') },
     ];
     let finalResult = '';
@@ -1269,8 +1276,17 @@ PLAN>>>
             });
           }
         };
+        let stepThinking = '';
         const handleStreamDelta = (delta) => {
-          if (!delta || delta.type !== 'tool_call') return;
+          if (!delta) return;
+          if (delta.type === 'reasoning') {
+            if (delta.text) {
+              stepThinking += delta.text;
+              this._emit({ type: 'thinking', step: stepCount, text: delta.text, stream: true });
+            }
+            return;
+          }
+          if (delta.type !== 'tool_call') return;
           const idx = Number.isInteger(delta.index) ? delta.index : 0;
           let st = streamStates.get(idx);
           if (!st) {
@@ -1353,6 +1369,11 @@ PLAN>>>
           );
         }
         checkCancel();
+        const responseReasoning = String(response && response.reasoningContent ? response.reasoningContent : '');
+        if (responseReasoning && !stepThinking) {
+          stepThinking = responseReasoning;
+          this._emit({ type: 'thinking', step: stepCount, text: responseReasoning, stream: false });
+        }
         const content = String(response && response.content ? response.content : '');
         const toolCalls = Array.isArray(response && response.toolCalls) ? response.toolCalls : [];
         totalTokens += Number(response && response.usage && response.usage.total_tokens) || Math.ceil(estimateChars(messages) / 4);
@@ -1963,7 +1984,7 @@ PLAN>>>
         this._log('warn', `任务变更记录生成失败：${redactString(err && err.message ? err.message : String(err), this.secrets)}`);
       }
     }
-    return { status, taskId: this.taskId, result: finalResult, error: errorText, steps: stepCount, tokens: totalTokens };
+    return { status, taskId: this.taskId, task: taskText, result: finalResult, error: errorText, steps: stepCount, tokens: totalTokens };
   }
 }
 

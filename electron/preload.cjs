@@ -74,6 +74,7 @@ const api = {
     unregisterSession: (sessionId) => ipcRenderer.invoke('agent:unregister-session', sessionId),
     mcpInfo: () => ipcRenderer.invoke('agent:mcp-info'),
     audit: (limit) => ipcRenderer.invoke('agent:audit', limit),
+    clearHistory: (sessionId) => ipcRenderer.invoke('agent:clear-history', sessionId),
     extractPlan: (data, name) => ipcRenderer.invoke('agent:extract-plan', data, name),
     onEvent: (cb) => subscribe('agent:event', cb),
     onUiRequest: (cb) => subscribe('agent:ui-request', cb),
