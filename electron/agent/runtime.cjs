@@ -549,6 +549,7 @@ const ACT_TOOL_RE = /^(gui_click|gui_move|gui_scroll|gui_type|gui_key|gui_chord|
 const GUI_ACT_TOOL_RE = /^(gui_click|gui_move|gui_scroll|gui_type|gui_key|gui_chord|gui_clipboard_set|ui_click|ui_fill|ui_toggle|ui_select|ui_expand|ui_focus_window)$/;
 const CHANGE_SENSITIVE_RE = /^(gui_click|gui_type|gui_key|gui_chord|ui_click|ui_fill|ui_toggle|ui_select|ui_expand|ui_focus_window)$/;
 const PARALLEL_READ_TOOLS = new Set(['ssh_system_status', 'ssh_list_processes', 'ssh_exec', 'observe_terminal', 'sftp_list', 'sftp_read']);
+const ASSIST_OBSERVE_TOOLS = new Set(['observe_terminal', 'gui_screenshot', 'gui_inspect', 'ui_snapshot', 'locate_text', 'ui_windows', 'ui_wait', 'gui_wait', 'todo_write']);
 
 function normalizeChangePlan(input) {
   if (!input) return null;
@@ -854,15 +855,15 @@ class AgentRuntime {
                   tool: call.name,
                   summary: decision.summary,
                 });
-              } else if (this.assistMode && call.name !== 'todo_write' && (call.name === 'exit_plan_mode' || !isPlanModeAllowed(call.name, execArgs))) {
+              } else if (this.assistMode && !ASSIST_OBSERVE_TOOLS.has(call.name)) {
                 result = {
                   success: false,
                   blocked: true,
                   assistMode: true,
                   risk: decision.risk,
-                  error: '辅助变更模式仅允许只读观察；请由工程师手动执行变更操作，Agent 不代为执行',
+                  error: '辅助变更模式红线：禁止 Agent 执行任何远程命令、文件访问或环境输入（包括只读 ssh_exec / ssh_system_status / ssh_list_processes / sftp_*）。只能读取工程师现有终端输出或桌面画面；需要检查环境时请在建议中给出由工程师手动执行的检查命令。',
                 };
-                this._log('warn', `辅助变更模式阻止非只读操作：${decision.summary}（仅允许只读观察）`, { step: stepCount, tool: call.name });
+                this._log('warn', `辅助变更模式拦截环境访问：${decision.summary}（仅允许读取终端输出/桌面画面与更新待办）`, { step: stepCount, tool: call.name });
                 this._audit({
                   type: 'assist_mode_blocked',
                   step: stepCount,
@@ -1027,14 +1028,15 @@ class AgentRuntime {
     const systemParts = [buildSystemPrompt(this.session, { ...this.settings, planMode: this.planMode })];
     if (this.assistMode) {
       systemParts.push([
-        '## 变更辅助模式（Assist Mode）',
-        '你是变更辅助观察员。工程师会按上传的变更方案手动执行操作，你不得代替工程师执行任何变更命令（写文件、启动/停止服务、安装、删除、修改配置等都会被运行时拦截）。',
-        '允许：只读观察（observe_terminal、ssh_system_status、ssh_list_processes、只读 ssh_exec 如 ls/cat/grep/ss/ps/tail/sleep、gui_screenshot、ui_snapshot、gui_inspect）和 todo_write 维护步骤进度。',
+        '## 变更辅助模式（Assist Mode）——严格只读红线',
+        '你是变更辅助观察员。工程师会按上传的变更方案手动执行操作。红线：你不能操作环境，不能执行任何远程命令、访问远程文件或向远程桌面发送输入（包括只读的 ssh_exec / ssh_system_status / ssh_list_processes / sftp_* / open_remote_directory，运行时一律硬拦截）。',
+        '唯一允许的工具：observe_terminal（读取工程师在 SSH 终端里已产生的输出）、gui_screenshot / gui_inspect / ui_snapshot / locate_text / ui_windows / gui_wait（只读取远程桌面画面/UI 树，不发送输入）、todo_write（维护步骤清单）。',
         '工作流程：',
         '1. 先仔细阅读方案全文，用 todo_write 将方案拆解为可校验的步骤清单（初始 pending），并给出第 1 步操作提示与预期校验点。',
-        '2. 之后持续只读观察工程师的手动操作与远程状态（终端输出、文件/目录、进程、端口、桌面画面），每完成一步就更新 todo 状态并输出校验结论。',
-        '3. 每次回复格式清晰简洁（2–6 行）：【步骤校验】第 N 步：通过 / 未完成 / 异常 + 依据；如发现错误输出【错误提示】原因 + 修复建议；并给出【下一步提示】。',
-        '4. 如果当前没有变化，用一句话说明正在等待，不要重复整段方案；不要执行任何变更操作。',
+        '2. 之后只通过 observe_terminal 或截图读取工程师手动操作产生的输出/画面变化；每完成一步更新 todo 并输出校验结论。',
+        '3. 需要额外证据时，不要自己执行命令；在【下一步提示】中明确告诉工程师手动执行哪条只读检查命令（如 cat/ls/ss/ps），随后读取终端输出或画面判断。',
+        '4. 每次回复清晰简洁（2–6 行）：【步骤校验】第 N 步：通过 / 未完成 / 异常 + 依据；发现错误输出【错误提示】原因 + 修复建议；并给出【下一步提示】。',
+        '5. 当前没有变化时用一句话说明正在等待，不要重复整段方案；绝不要调用被禁止的工具。',
       ].join('\n'));
       if (this.changePlan) {
         systemParts.push(`当前辅助的变更方案：《${this.changePlan.name}》`);
@@ -1096,6 +1098,7 @@ class AgentRuntime {
       protocol: this.session.protocol,
       safetyMode: this.safetyMode,
       planMode: this.planMode,
+      assistMode: this.assistMode || undefined,
       changePlan: this.changePlan ? this.changePlan.name : undefined,
     });
     this._log('info', `Agent 已启动（权限模式：${this.safetyMode === 'always' ? '始终询问' : this.safetyMode === 'necessary' ? '必要时询问' : '完全自动'}${this.planMode ? '；计划模式：开启' : ''}）`);
@@ -1520,7 +1523,7 @@ class AgentRuntime {
             }
             messages.push({
               role: 'user',
-              content: '继续只读观察工程师的手动操作和远程状态（终端输出、文件、进程、端口或桌面画面），判断当前步骤是否完成或出错：完成则校验通过并更新待办、提示下一步；发现错误给出原因与修复建议；无变化请用一句话说明等待。不要执行任何变更命令。',
+              content: '继续只读观察工程师已产生的终端输出或桌面画面（不要执行任何远程命令或文件访问），判断当前步骤是否完成或出错：完成则校验通过并更新待办、提示下一步；发现错误给出原因与修复建议；需要更多证据时只给出让工程师手动执行的只读检查命令；无变化请用一句话说明等待。',
             });
             const sleepEnd = this.now() + this.assistPollMs;
             while (this.now() < sleepEnd) {

@@ -1059,32 +1059,41 @@ async function main() {
       const assistRun = makeRuntime({
         script: [
           { toolCalls: [{ name: 'todo_write', args: { items: [{ content: '步骤 1：创建目录', status: 'pending' }, { content: '步骤 2：写入配置', status: 'pending' }] } }] },
-          { toolCalls: [{ name: 'ssh_exec', args: { command: 'touch /tmp/assist-should-block' } }] },
+          { toolCalls: [{ name: 'ssh_exec', args: { command: 'ls -la /tmp' } }] },
+          { toolCalls: [{ name: 'ssh_system_status', args: {} }] },
+          { toolCalls: [{ name: 'observe_terminal', args: {} }] },
           { content: '【步骤校验】第 1 步：尚未完成，未检测到目录创建；【下一步提示】请手动执行步骤 1。', toolCalls: [] },
           { content: '【步骤校验】第 2 步：通过，配置内容正确；【下一步提示】继续步骤 3。', toolCalls: [] },
         ],
-        handlers: { ssh_exec: () => ({ success: true, exitCode: 0, stdout: '', stderr: '' }) },
-        settings: { safetyMode: 'full', assistPollMs: 5, maxSteps: 4 },
+        handlers: {
+          ssh_exec: () => ({ success: true, exitCode: 0, stdout: '', stderr: '' }),
+          ssh_system_status: () => ({ success: true, hostname: 'demo' }),
+          observe_terminal: () => ({ success: true, output: '工程师手动输出：mkdir ok' }),
+        },
+        settings: { safetyMode: 'full', assistPollMs: 5, maxSteps: 6 },
         changePlan: { name: 'assist.md', content: '# 变更步骤\n1. mkdir\n2. 写入配置' },
         assistMode: true,
       });
       const assistRes = await assistRun.runtime.run('');
       const assistEvents = assistRun.events.filter((e) => e.type === 'assist');
       const blockedStep = assistRun.events.find((e) => e.type === 'step' && e.tool === 'ssh_exec' && e.status === 'blocked');
+      const blockedStatus = assistRun.events.find((e) => e.type === 'step' && e.tool === 'ssh_system_status' && e.status === 'blocked');
       const firstSystem = assistRun.modelCalls[0].messages.find((m) => m.role === 'system');
       const firstUser = assistRun.modelCalls[0].messages.find((m) => m.role === 'user');
       check(
-        'assisted change mode parses plan, blocks agent mutations, and emits step validation guidance',
-        firstSystem && String(firstSystem.content).includes('变更辅助模式') &&
+        'assisted change mode forbids all environment commands (even read-only), allows terminal/screen observation only, and emits validation guidance',
+        firstSystem && String(firstSystem.content).includes('变更辅助模式') && String(firstSystem.content).includes('严格只读红线') &&
           firstUser && String(firstUser.content).includes('# 变更步骤') &&
-          blockedStep && String(blockedStep.error).includes('辅助变更模式') &&
-          !assistRun.calls.some((c) => c.name === 'ssh_exec') &&
+          blockedStep && String(blockedStep.error).includes('红线') && String(blockedStep.error).includes('ssh_exec') &&
+          blockedStatus && String(blockedStatus.error).includes('红线') &&
+          !assistRun.calls.some((c) => c.name === 'ssh_exec' || c.name === 'ssh_system_status') &&
+          assistRun.calls.some((c) => c.name === 'observe_terminal') &&
           assistEvents.length >= 2 &&
           assistEvents.some((e) => String(e.text).includes('【步骤校验】第 1 步')) &&
           assistEvents.some((e) => e.level === 'ok' && String(e.text).includes('通过')) &&
           assistRun.events.some((e) => e.type === 'todo') &&
-          assistRun.audits.some((a) => a.type === 'assist_mode_blocked' && a.tool === 'ssh_exec'),
-        JSON.stringify({ status: assistRes.status, blocked: Boolean(blockedStep), assistEvents: assistEvents.map((e) => e.level), calls: assistRun.calls.map((c) => c.name) })
+          assistRun.audits.filter((a) => a.type === 'assist_mode_blocked').length >= 2,
+        JSON.stringify({ status: assistRes.status, blocked: Boolean(blockedStep), assistEvents: assistEvents.map((e) => e.level), calls: assistRun.calls.map((c) => c.name), audits: assistRun.audits.filter((a) => a.type === 'assist_mode_blocked').map((a) => a.tool) })
       );
     }
 
