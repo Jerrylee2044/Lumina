@@ -57,12 +57,22 @@ interface AgentLogView {
   at: number;
 }
 
+interface AgentAssistAdvice {
+  kind?: string;
+  verdict?: string;
+  stepLabel?: string;
+  detail?: string;
+  next?: string;
+  command?: string;
+}
+
 interface AgentAssistItem {
   id: string;
   step: number;
   level: string;
   text: string;
   at: number;
+  advice?: AgentAssistAdvice;
 }
 
 interface AgentTurnSnapshot {
@@ -84,6 +94,61 @@ interface AgentTurnSnapshot {
   rollback?: AgentRollbackRecord | null;
 }
 
+function renderAssistInline(text: string) {
+  const parts = String(text || '').split(/(`[^`\n]+`)/g);
+  return parts.map((part, i) =>
+    part.length > 2 && part.startsWith('`') && part.endsWith('`') ? (
+      <code key={i} className="agent-assist-inline-code">
+        {part.slice(1, -1)}
+      </code>
+    ) : (
+      <span key={i}>{part}</span>
+    )
+  );
+}
+
+function AssistAdviceBody({ item }: { item: AgentAssistItem }) {
+  const advice = item.advice;
+  const hasStructured = Boolean(
+    advice && (advice.verdict || advice.detail || advice.next || advice.command)
+  );
+  if (!hasStructured || !advice) {
+    return <p className="agent-assist-plain">{renderAssistInline(item.text)}</p>;
+  }
+  const showVerdict = Boolean(advice.verdict) && advice.kind !== 'observe';
+  return (
+    <div className="agent-assist-body">
+      {showVerdict && (
+        <div className="agent-assist-verdict">
+          {advice.stepLabel ? <span className="agent-assist-steplabel">{advice.stepLabel}</span> : null}
+          <strong className="agent-assist-verdict-word">{advice.verdict}</strong>
+          {advice.detail ? <span className="agent-assist-detail">{renderAssistInline(advice.detail)}</span> : null}
+        </div>
+      )}
+      {!showVerdict && advice.detail ? (
+        <p className="agent-assist-plain">{renderAssistInline(advice.detail)}</p>
+      ) : null}
+      {advice.next ? (
+        <div className="agent-assist-row">
+          <span className="agent-assist-field-label">下一步</span>
+          <span className="agent-assist-field-text">{renderAssistInline(advice.next)}</span>
+        </div>
+      ) : null}
+      {advice.command ? (
+        <div className="agent-assist-row agent-assist-row-command">
+          <span className="agent-assist-field-label">只读检查</span>
+          <code className="agent-assist-command-code">{advice.command}</code>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function assistStepText(item: AgentAssistItem) {
+  if (item.advice && item.advice.stepLabel) return item.advice.stepLabel;
+  return item.step ? `第 ${item.step} 步` : '';
+}
+
 function AssistFeed({ items }: { items: AgentAssistItem[] }) {
   if (!items.length) return null;
   return (
@@ -98,12 +163,12 @@ function AssistFeed({ items }: { items: AgentAssistItem[] }) {
             <div key={item.id} className={`agent-assist-item level-${level}`}>
               <div className="agent-assist-head">
                 <span className="agent-assist-badge">{ASSIST_LEVEL_LABEL[level] || level}</span>
-                {item.step ? <span className="agent-assist-step">第 {item.step} 步</span> : null}
+                {assistStepText(item) ? <span className="agent-assist-step">{assistStepText(item)}</span> : null}
                 <span className="agent-assist-time">
                   {new Date(item.at).toLocaleTimeString('zh-CN', { hour12: false })}
                 </span>
               </div>
-              <p>{item.text}</p>
+              <AssistAdviceBody item={item} />
             </div>
           );
         })}
@@ -537,9 +602,20 @@ export function AgentPanel({
           const text = String(event.text || '').trim();
           if (text) {
             const stepNo = Number(event.step) || 0;
+            const advice =
+              event.advice && typeof event.advice === 'object'
+                ? (event.advice as AgentAssistAdvice)
+                : undefined;
             setAssists((prev) => [
               ...prev.slice(-199),
-              { id: `assist-${Date.now()}-${prev.length}`, step: stepNo, level, text, at: Date.now() },
+              {
+                id: `assist-${Date.now()}-${prev.length}`,
+                step: stepNo,
+                level,
+                text,
+                at: Date.now(),
+                ...(advice ? { advice } : {}),
+              },
             ]);
           }
           break;
@@ -1204,12 +1280,12 @@ export function AgentPanel({
             <div className={`agent-assist-latest level-${latestAssist.level}`}>
               <div className="agent-assist-head">
                 <span className="agent-assist-badge">{ASSIST_LEVEL_LABEL[latestAssist.level] || latestAssist.level}</span>
-                {latestAssist.step ? <span className="agent-assist-step">第 {latestAssist.step} 步</span> : null}
+                {assistStepText(latestAssist) ? <span className="agent-assist-step">{assistStepText(latestAssist)}</span> : null}
                 <span className="agent-assist-time">
                   {new Date(latestAssist.at).toLocaleTimeString('zh-CN', { hour12: false })}
                 </span>
               </div>
-              <p>{latestAssist.text}</p>
+              <AssistAdviceBody item={latestAssist} />
             </div>
           ) : (
             <div className="agent-assist-waiting">Agent 正在观察终端输出/桌面画面，等待给出第一步校验建议…</div>

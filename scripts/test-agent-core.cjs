@@ -6,7 +6,7 @@ const { execFile, spawn } = require('child_process');
 const { redactString, redactDeep, truncateText } = require('../electron/agent/redact.cjs');
 const { mapPoint, cssToRemote, remoteToCss, screenshotToRemote } = require('../electron/agent/coords.cjs');
 const { evaluatePolicy, createConfirmBinding, hashAction, isReadOnlyCommand } = require('../electron/agent/policy.cjs');
-const { AgentRuntime, withTimeout, AgentStopError, buildSystemPrompt, createModelClient } = require('../electron/agent/runtime.cjs');
+const { AgentRuntime, withTimeout, AgentStopError, buildSystemPrompt, createModelClient, normalizeAssistAdvice } = require('../electron/agent/runtime.cjs');
 const { createAuditLogger } = require('../electron/agent/audit.cjs');
 const { SessionHarness, parseSnapshotData } = require('../electron/agent/harness.cjs');
 const { FrameRing } = require('../electron/agent/frame-ring.cjs');
@@ -1098,6 +1098,35 @@ async function main() {
           assistRun.events.some((e) => e.type === 'todo') &&
           assistRun.audits.filter((a) => a.type === 'assist_mode_blocked').length >= 2,
         JSON.stringify({ status: assistRes.status, blocked: Boolean(blockedStep), assistEvents: assistEvents.map((e) => e.level), calls: assistRun.calls.map((c) => c.name), audits: assistRun.audits.filter((a) => a.type === 'assist_mode_blocked').map((a) => a.tool) })
+      );
+    }
+
+    /* ---------------- runtime: assist advice normalization ---------------- */
+    {
+      const messy = normalizeAssistAdvice([
+        '### 步骤校验',
+        '**第 3 步：通过**',
+        '- 依据：配置文件已生成且内容正确',
+        '- 下一步：请手动执行 `systemctl reload nginx`',
+        '```',
+        'ls -l /etc/nginx/nginx.conf',
+        '```',
+        '> 注意不要重复执行',
+      ].join('\n'));
+      const err = normalizeAssistAdvice('【错误提示】步骤 4 配置文件端口与方案不一致，请修正 LISTEN_PORT=18080。');
+      const stepAdvice = normalizeAssistAdvice('【步骤校验】第 1 步：尚未完成，未检测到目录创建；【下一步提示】请手动执行步骤 1。');
+      check(
+        'assist advice normalization strips markdown noise and splits verdict/detail/next/command into concise structured fields',
+        messy && messy.level === 'ok' && messy.advice.verdict === '通过' && messy.advice.stepLabel === '第 3 步' &&
+          messy.advice.detail === '配置文件已生成且内容正确' &&
+          String(messy.advice.next).includes('systemctl reload nginx') &&
+          messy.advice.command === 'ls -l /etc/nginx/nginx.conf' &&
+          !/[#*`]/.test(messy.text) &&
+          messy.text.split('\n').length <= 3 &&
+          err && err.level === 'error' && err.advice.kind === 'error' && String(err.advice.next).includes('LISTEN_PORT=18080') &&
+          stepAdvice && stepAdvice.level === 'warn' && stepAdvice.advice.detail === '未检测到目录创建' &&
+          !stepAdvice.advice.detail.includes('未完成'),
+        JSON.stringify({ messy, err, stepAdvice })
       );
     }
 

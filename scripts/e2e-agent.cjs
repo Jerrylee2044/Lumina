@@ -79,7 +79,16 @@ function readBody(req) {
       res.end(JSON.stringify({ choices: [{ message }], usage: { total_tokens: 42 } }));
     };
     if (task.includes('辅助变更测试方案')) {
-      send({ role: 'assistant', content: '【步骤校验】第 1 步：未完成，等待手动创建测试目录；【下一步提示】请按方案手动执行步骤 1。' });
+      send({
+        role: 'assistant',
+        content: [
+          '### 步骤校验',
+          '**第 1 步：尚未完成**',
+          '- 依据：等待手动创建测试目录',
+          '- 下一步：请按方案手动执行步骤 1',
+          '检查命令：ls -ld /tmp/lumina-assist-demo',
+        ].join('\n'),
+      });
       return;
     }
     if (task.includes('Harness测试')) {
@@ -441,16 +450,22 @@ function readBody(req) {
     const assistHistoryText = (await page.locator('.agent-assist-history-modal').innerText()).replace(/\n+/g, ' | ');
     await page.locator('.agent-assist-history-modal .modal-foot .btn-primary').click();
     check(
-      'assisted change mode shows pinned advice dock with full history accessible separately from refreshing logs',
+      'assisted change mode shows a concise structured advice dock (step/verdict/detail/next/command) with full history',
       assistRunLabel.includes('开始辅助变更') &&
         assistText.includes('辅助变更') &&
         assistText.includes('变更辅助建议') &&
         assistText.includes('全部记录') &&
-        assistText.includes('步骤校验') &&
-        assistText.includes('下一步提示') &&
+        assistText.includes('第 1 步') &&
+        assistText.includes('未完成') &&
+        assistText.includes('等待手动创建测试目录') &&
+        assistText.includes('下一步') &&
+        assistText.includes('请按方案手动执行步骤 1') &&
+        assistText.includes('ls -ld /tmp/lumina-assist-demo') &&
+        !assistText.includes('###') &&
+        !assistText.includes('**') &&
         assistHistoryText.includes('变更辅助建议记录') &&
-        assistHistoryText.includes('步骤校验'),
-      JSON.stringify({ label: assistRunLabel, sample: assistText.slice(-260), history: assistHistoryText.slice(0, 160) })
+        assistHistoryText.includes('未完成'),
+      JSON.stringify({ label: assistRunLabel, sample: assistText.slice(-320), history: assistHistoryText.slice(0, 200) })
     );
     await page.locator('.agent-panel .agent-stop-btn').click();
     await page.waitForFunction(() => !document.querySelector('.agent-panel .agent-stop-btn'), null, { timeout: 6000 }).catch(() => {});

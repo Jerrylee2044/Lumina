@@ -586,6 +586,212 @@ function classifyAssistLevel(text) {
   return 'info';
 }
 
+const ASSIST_LABEL_WORDS = '步骤校验|校验结果|校验|结论|错误提示|错误|异常|修复建议|解决方案|下一步提示|下一步|建议|操作提示|命令|检查命令|建议命令|观察|注意|警告|提醒|依据|原因|说明';
+const ASSIST_LABEL_SOURCE = `【(${ASSIST_LABEL_WORDS})】`;
+const ASSIST_LABEL_KIND = {
+  步骤校验: 'verdict',
+  校验结果: 'verdict',
+  校验: 'verdict',
+  结论: 'verdict',
+  错误提示: 'error',
+  错误: 'error',
+  异常: 'error',
+  修复建议: 'next',
+  解决方案: 'next',
+  下一步提示: 'next',
+  下一步: 'next',
+  建议: 'next',
+  操作提示: 'next',
+  命令: 'command',
+  检查命令: 'command',
+  建议命令: 'command',
+  观察: 'note',
+  注意: 'note',
+  警告: 'note',
+  提醒: 'note',
+  依据: 'detail',
+  原因: 'detail',
+  说明: 'detail',
+};
+
+function cleanAssistText(raw) {
+  return String(raw || '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/```[a-zA-Z0-9_+-]*\n?([\s\S]*?)```/g, (_, code) => `\n【命令】${String(code || '').trim()}\n`)
+    .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+    .replace(/__([^_\n]+)__/g, '$1')
+    .replace(new RegExp(`^\\s{0,3}#{1,6}\\s*(${ASSIST_LABEL_WORDS})\\s*$`, 'gm'), '【$1】')
+    .replace(/^\s{0,3}#{1,6}\s*/gm, '')
+    .replace(/^\s*>\s?/gm, '')
+    .replace(/^\s*[-*+•]\s+/gm, '')
+    .replace(new RegExp(`(^|[\\n；;。])\\s*(${ASSIST_LABEL_WORDS})\\s*[：:]\\s*`, 'g'), '$1【$2】')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/ *\n */g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function trimAssistLine(text, max = 64) {
+  const clean = String(text || '')
+    .replace(/\s+/g, ' ')
+    .replace(/^[：:，,。；;、\s-]+/, '')
+    .replace(/[。；;，,、\s]+$/, '')
+    .trim();
+  if (clean.length <= max) return clean;
+  const cut = clean.slice(0, max);
+  let stop = -1;
+  for (const mark of ['。', '；', ';', '，', ',', '、']) {
+    const idx = cut.lastIndexOf(mark);
+    if (idx > stop) stop = idx;
+  }
+  const head = stop >= Math.floor(max * 0.5) ? cut.slice(0, stop) : cut;
+  return `${head.replace(/[。；;，,、\s]+$/, '')}…`;
+}
+
+function trimAssistCommand(text) {
+  const clean = String(text || '')
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((line) => line.replace(/^\s*[$#]\s+/, '').trim())
+    .filter(Boolean)[0] || '';
+  const single = clean.replace(/\s+/g, ' ').replace(/^[：:，,。；;\s]+/, '').replace(/[。；;\s]+$/, '').trim();
+  return single.length > 180 ? `${single.slice(0, 179)}…` : single;
+}
+
+function splitAssistLabels(text) {
+  const segments = {};
+  const add = (kind, value) => {
+    const raw = kind === 'command' ? String(value || '').trim() : String(value || '').replace(/\s+/g, ' ').trim();
+    if (!raw) return;
+    segments[kind] = segments[kind] ? `${segments[kind]}；${raw}` : raw;
+  };
+  const re = new RegExp(ASSIST_LABEL_SOURCE, 'g');
+  const matches = [];
+  let match;
+  while ((match = re.exec(text))) matches.push({ label: match[1], index: match.index, end: re.lastIndex });
+  if (!matches.length) {
+    add('plain', text);
+    return segments;
+  }
+  const lead = text.slice(0, matches[0].index).trim();
+  if (lead) add('lead', lead);
+  matches.forEach((cur, i) => {
+    const stop = i + 1 < matches.length ? matches[i + 1].index : text.length;
+    const kind = ASSIST_LABEL_KIND[cur.label] || 'note';
+    add(kind, text.slice(cur.end, stop));
+  });
+  return segments;
+}
+
+function takeAssistStepLabel(text) {
+  const match = String(text || '').match(/第\s*(\d+)\s*步|步骤\s*(\d+)/);
+  if (!match) return { stepLabel: '', rest: String(text || '').trim() };
+  const num = Number(match[1] || match[2]) || 0;
+  return { stepLabel: `第 ${num} 步`, rest: String(text || '').replace(match[0], '').trim() };
+}
+
+function parseAssistVerdict(segment) {
+  const { stepLabel, rest: afterStep } = takeAssistStepLabel(segment);
+  let verdict = '';
+  let rest = afterStep;
+  const patterns = [
+    ['未完成', /(尚未完成|未完成|尚未开始|未开始|尚未执行|未执行|待执行|待完成|等待中)/],
+    ['异常', /(存在异常|异常|失败|错误|不一致|不符合|不通过|未通过)/],
+    ['通过', /(校验通过|通过|已完成|正确|正常|符合预期|符合)/],
+  ];
+  for (const [state, re] of patterns) {
+    const match = rest.match(re);
+    if (!match) continue;
+    verdict = state;
+    rest = rest.replace(match[0], ' ');
+    break;
+  }
+  rest = rest.replace(/^[\s：:，,。；;\-—]+/, '').replace(/^(依据|原因|说明)[：:]\s*/, '');
+  return { stepLabel, verdict, detail: trimAssistLine(rest, 64) };
+}
+
+function parseAssistError(segment) {
+  const { stepLabel, rest: afterStep } = takeAssistStepLabel(segment);
+  let text = afterStep.replace(/^[\s：:，,。；;\-—]+/, '').trim();
+  let detail = text;
+  let fix = '';
+  const split = text.match(/^(.{4,}?)[，,；;]\s*((?:请|建议|需要|需|应|务必|可以|请勿|改为|改用|修正|调整|确认|检查|执行|删除|替换)[\s\S]+)$/);
+  if (split) {
+    detail = split[1];
+    fix = split[2];
+  }
+  return { stepLabel, detail: trimAssistLine(detail, 64), fix: trimAssistLine(fix, 64) };
+}
+
+function normalizeAssistAdvice(raw, { step } = {}) {
+  const original = String(raw || '').trim();
+  const cleaned = cleanAssistText(original);
+  if (!cleaned) return null;
+  const segments = splitAssistLabels(cleaned);
+  let stepLabel = '';
+  let verdict = '';
+  let detail = '';
+  let next = '';
+  let command = '';
+  let note = '';
+
+  if (segments.verdict) {
+    const parsed = parseAssistVerdict(segments.verdict);
+    stepLabel = parsed.stepLabel;
+    verdict = parsed.verdict;
+    detail = parsed.detail;
+  }
+  if (segments.error) {
+    const parsed = parseAssistError(segments.error);
+    if (!stepLabel && parsed.stepLabel) stepLabel = parsed.stepLabel;
+    verdict = '异常';
+    detail = [detail, parsed.detail].filter(Boolean).join('；');
+    if (parsed.fix) next = parsed.fix;
+  }
+  if (segments.detail) detail = trimAssistLine([detail, segments.detail].filter(Boolean).join('；'), 64);
+  if (segments.next) next = trimAssistLine(segments.next, 64);
+  if (segments.command) command = trimAssistCommand(segments.command);
+  if (segments.note) note = trimAssistLine(segments.note, 80);
+  if (segments.lead && !segments.verdict && !segments.error && !segments.plain) {
+    detail = detail || trimAssistLine(segments.lead, 64);
+  }
+  if (segments.plain) {
+    detail = detail || trimAssistLine(segments.plain, 120);
+  }
+  if (!detail && !next && note) detail = note;
+
+  const isError = Boolean(segments.error) || verdict === '异常';
+  if (isError) verdict = '异常';
+  else if (!verdict && (stepLabel || detail)) verdict = stepLabel ? '提示' : '';
+
+  const lines = [];
+  if (isError) {
+    lines.push(`【错误提示】${[stepLabel, '异常'].filter(Boolean).join(' ')}${detail ? ` — ${detail}` : ''}`);
+    if (next) lines.push(`【修复建议】${next}`);
+  } else if (stepLabel || verdict === '通过' || verdict === '未完成') {
+    lines.push(`【步骤校验】${[stepLabel, verdict].filter(Boolean).join(' ')}${detail ? ` — ${detail}` : ''}`);
+    if (next) lines.push(`【下一步提示】${next}`);
+  } else {
+    if (detail) lines.push(`【观察】${detail}`);
+    if (next) lines.push(`【下一步提示】${next}`);
+  }
+  if (command) lines.push(`【建议命令】${command}`);
+  const text = (lines.filter(Boolean).join('\n') || trimAssistLine(cleaned, 160)).replace(/`([^`\n]+)`/g, '$1');
+  const level = classifyAssistLevel(text);
+  return {
+    level,
+    text,
+    advice: {
+      kind: isError ? 'error' : stepLabel || verdict ? 'step' : 'observe',
+      verdict: verdict || (isError ? '异常' : '提示'),
+      stepLabel,
+      detail,
+      next,
+      command,
+    },
+  };
+}
+
 const ASSIST_OBSERVE_TOOLS = new Set(['observe_terminal', 'gui_screenshot', 'gui_inspect', 'ui_snapshot', 'locate_text', 'ui_windows', 'ui_wait', 'gui_wait', 'todo_write']);
 
 function normalizeChangePlan(input) {
@@ -1084,8 +1290,13 @@ class AgentRuntime {
         '1. 先仔细阅读方案全文，用 todo_write 将方案拆解为可校验的步骤清单（初始 pending），并给出第 1 步操作提示与预期校验点。',
         '2. 之后只通过 observe_terminal 或截图读取工程师手动操作产生的输出/画面变化；每完成一步更新 todo 并输出校验结论。',
         '3. 需要额外证据时，不要自己执行命令；在【下一步提示】中明确告诉工程师手动执行哪条只读检查命令（如 cat/ls/ss/ps），随后读取终端输出或画面判断。',
-        '4. 每次回复清晰简洁（2–6 行）：【步骤校验】第 N 步：通过 / 未完成 / 异常 + 依据；发现错误输出【错误提示】原因 + 修复建议；并给出【下一步提示】。',
-        '5. 当前没有变化时用一句话说明正在等待，不要重复整段方案；绝不要调用被禁止的工具。',
+        '4. 每次回复必须简洁结构化，总共不超过 3 行，禁止 Markdown 标题/加粗/列表/代码块/表情，禁止重复方案原文：',
+        '   - 校验通过：`【步骤校验】第 N 步 通过 — 一句话依据（≤30 字）`，换行 `【下一步提示】下一步操作（≤40 字）`',
+        '   - 尚未完成/等待操作：`【步骤校验】第 N 步 未完成 — 缺少什么（≤30 字）`，换行 `【下一步提示】工程师需要做什么（≤40 字）`',
+        '   - 发现错误：`【错误提示】第 N 步 异常 — 一句话原因（≤30 字）`，换行 `【修复建议】一句话修正方法（≤40 字）`',
+        '   - 需要工程师手动做只读检查时，追加一行 `【建议命令】只读命令`（仅一条，禁止任何变更类命令）',
+        '   - 画面/终端无变化时只回复一行 `【观察】正在等待第 N 步操作…`，不要复述整段方案',
+        '5. 绝不要调用被禁止的工具。',
       ].join('\n'));
       if (this.changePlan) {
         systemParts.push(`当前辅助的变更方案：《${this.changePlan.name}》`);
@@ -1564,21 +1775,23 @@ class AgentRuntime {
           }));
         }
         messages.push(assistantMessage);
-        if (content.trim()) this._log('info', content.trim().slice(0, 1200));
+        if (content.trim() && !(this.assistMode && !calls.length)) this._log('info', content.trim().slice(0, 1200));
 
         if (!calls.length) {
           if (this.assistMode) {
             const tip = content.trim();
             if (tip) {
-              const level = classifyAssistLevel(tip);
-              this._emit({ type: 'assist', step: stepCount, level, text: tip });
-              this._log(level === 'error' ? 'warn' : 'info', `【辅助校验】${tip.slice(0, 1200)}`, { step: stepCount, tool: 'assist' });
+              const normalized = normalizeAssistAdvice(tip, { step: stepCount });
+              const text = normalized ? normalized.text : tip;
+              const level = normalized ? normalized.level : classifyAssistLevel(text);
+              this._emit({ type: 'assist', step: stepCount, level, text, advice: normalized ? normalized.advice : undefined });
+              this._log(level === 'error' ? 'warn' : 'info', text.replace(/\n+/g, ' ｜ ').slice(0, 600), { step: stepCount, tool: 'assist' });
             } else {
               this._log('info', '等待工程师继续操作…', { step: stepCount, tool: 'assist' });
             }
             messages.push({
               role: 'user',
-              content: '继续只读观察工程师已产生的终端输出或桌面画面（不要执行任何远程命令或文件访问），判断当前步骤是否完成或出错：完成则校验通过并更新待办、提示下一步；发现错误给出原因与修复建议；需要更多证据时只给出让工程师手动执行的只读检查命令；无变化请用一句话说明等待。',
+              content: '继续只读观察工程师已产生的终端输出或桌面画面（不要执行任何远程命令或文件访问）。严格按系统提示的简洁格式（≤3 行）回复：结论 + 依据 + 下一步；发现错误给出原因与修复建议；需要证据时在【建议命令】给出一条只读命令；无变化只回复一行【观察】。',
             });
             const sleepEnd = this.now() + this.assistPollMs;
             while (this.now() < sleepEnd) {
@@ -2117,4 +2330,5 @@ module.exports = {
   estimateChars,
   takeRecentMessages,
   buildTranscriptForCompaction,
+  normalizeAssistAdvice,
 };
