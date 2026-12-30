@@ -1495,3 +1495,128 @@ body.agent-resizing {
 .agent-md td:last-child {
   border-right: none;
 }
+
+/* Assisted change mode */
+.agent-turn-assist-tag {
+  margin-left: 8px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(52, 211, 153, 0.35);
+  background: rgba(52, 211, 153, 0.12);
+  color: #34d399;
+  font-size: 9.5px;
+  font-weight: 500;
+}
+
+.agent-assist-toggle:not(:disabled):hover {
+  color: #34d399;
+  border-color: rgba(52, 211, 153, 0.4);
+}
+
+.agent-assist-toggle.on {
+  color: #34d399;
+  border-color: rgba(52, 211, 153, 0.45);
+  background: rgba(52, 211, 153, 0.13);
+}
+
+[data-theme='light'] .agent-assist-toggle.on {
+  color: #047857;
+}
+
+.agent-assist-feed {
+  border: 1px solid rgba(52, 211, 153, 0.28);
+  border-radius: 12px;
+  background: color-mix(in srgb, #34d399 6%, var(--surface-2));
+  padding: 8px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.agent-assist-title {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 650;
+  color: #34d399;
+}
+
+.agent-assist-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 260px;
+  overflow: auto;
+}
+
+.agent-assist-item {
+  padding: 7px 8px;
+  border-radius: 9px;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-left: 3px solid var(--text-3);
+}
+
+.agent-assist-item.level-ok {
+  border-left-color: #34d399;
+}
+
+.agent-assist-item.level-warn {
+  border-left-color: #fbbf24;
+  background: rgba(251, 191, 36, 0.05);
+}
+
+.agent-assist-item.level-error {
+  border-left-color: #f87171;
+  background: rgba(248, 113, 113, 0.07);
+}
+
+.agent-assist-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 3px;
+  font-size: 10px;
+  color: var(--text-3);
+}
+
+.agent-assist-badge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--hairline);
+  background: var(--surface-2);
+  font-weight: 600;
+  color: var(--text-2);
+  font-size: 9.5px;
+}
+
+.agent-assist-item.level-ok .agent-assist-badge {
+  color: #34d399;
+  border-color: rgba(52, 211, 153, 0.35);
+}
+
+.agent-assist-item.level-warn .agent-assist-badge {
+  color: #fbbf24;
+  border-color: rgba(251, 191, 36, 0.35);
+}
+
+.agent-assist-item.level-error .agent-assist-badge {
+  color: #f87171;
+  border-color: rgba(248, 113, 113, 0.4);
+}
+
+.agent-assist-time {
+  margin-left: auto;
+  font-family: var(--font-mono, monospace);
+  font-size: 9px;
+}
+
+.agent-assist-item p {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.62;
+  color: var(--text-1);
+  white-space: pre-wrap;
+  word-break: break-word;
+}

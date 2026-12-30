@@ -6,6 +6,7 @@ import {
   CircleDot,
   Clock,
   Download,
+  Eye,
   FileUp,
   ListChecks,
   Loader2,
@@ -56,6 +57,14 @@ interface AgentLogView {
   at: number;
 }
 
+interface AgentAssistItem {
+  id: string;
+  step: number;
+  level: string;
+  text: string;
+  at: number;
+}
+
 interface AgentTurnSnapshot {
   id: string;
   task: string;
@@ -70,7 +79,37 @@ interface AgentTurnSnapshot {
   tokens: number | null;
   startedAt: number | null;
   planName?: string;
+  assistMode?: boolean;
+  assists?: AgentAssistItem[];
   rollback?: AgentRollbackRecord | null;
+}
+
+function AssistFeed({ items }: { items: AgentAssistItem[] }) {
+  if (!items.length) return null;
+  return (
+    <section className="agent-assist-feed">
+      <div className="agent-assist-title">
+        <ShieldCheck size={13} /> 变更辅助校验
+      </div>
+      <div className="agent-assist-list">
+        {items.map((item) => {
+          const level = String(item.level || 'info');
+          return (
+            <div key={item.id} className={`agent-assist-item level-${level}`}>
+              <div className="agent-assist-head">
+                <span className="agent-assist-badge">{ASSIST_LEVEL_LABEL[level] || level}</span>
+                {item.step ? <span className="agent-assist-step">第 {item.step} 步</span> : null}
+                <span className="agent-assist-time">
+                  {new Date(item.at).toLocaleTimeString('zh-CN', { hour12: false })}
+                </span>
+              </div>
+              <p>{item.text}</p>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
 }
 
 function AgentLogList({ logs, boxRef }: { logs: AgentLogView[]; boxRef?: { current: HTMLDivElement | null } }) {
@@ -103,6 +142,7 @@ function AgentTurnHistoryView({ turn }: { turn: AgentTurnSnapshot }) {
           <div className="agent-message-meta">
             你 · 任务
             {turn.planName && <span className="agent-turn-plan-tag">变更方案：{turn.planName}</span>}
+            {turn.assistMode && <span className="agent-turn-assist-tag">辅助变更</span>}
           </div>
           <p>{turn.task}</p>
         </div>
@@ -124,6 +164,7 @@ function AgentTurnHistoryView({ turn }: { turn: AgentTurnSnapshot }) {
             )}
             {turn.tokens != null && <span className="agent-meta mono">{turn.tokens} tokens</span>}
           </div>
+          {(turn.assists || []).length > 0 && <AssistFeed items={turn.assists || []} />}
           {turn.thinking && (
             <details className="agent-thinking">
               <summary>思考过程</summary>
@@ -196,6 +237,13 @@ const AGENT_PANEL_WIDTH_KEY = 'lumina.agentPanelWidth';
 const AGENT_PANEL_MIN_WIDTH = 320;
 const AGENT_PANEL_DEFAULT_WIDTH = 420;
 
+const ASSIST_LEVEL_LABEL: Record<string, string> = {
+  ok: '通过',
+  warn: '警告',
+  error: '异常',
+  info: '提示',
+};
+
 const LOG_LEVEL_LABEL: Record<string, string> = {
   info: '信息',
   warn: '警告',
@@ -254,6 +302,9 @@ export function AgentPanel({
   const [turns, setTurns] = useState<AgentTurnSnapshot[]>([]);
   const [thinking, setThinking] = useState('');
   const [turnPlanName, setTurnPlanName] = useState('');
+  const [assistMode, setAssistMode] = useState(false);
+  const [turnAssistMode, setTurnAssistMode] = useState(false);
+  const [assists, setAssists] = useState<AgentAssistItem[]>([]);
   const thinkingStepRef = useRef<number>(-1);
   const [status, setStatus] = useState<'idle' | 'starting' | 'running' | 'done' | 'error' | 'cancelled'>('idle');
   const [taskId, setTaskId] = useState('');
@@ -305,6 +356,8 @@ export function AgentPanel({
     tokens: null as number | null,
     startedAt: null as number | null,
     planName: '',
+    assistMode: false,
+    assists: [] as AgentAssistItem[],
     rollback: null as AgentRollbackRecord | null,
   });
   liveRef.current = {
@@ -321,6 +374,8 @@ export function AgentPanel({
     tokens,
     startedAt,
     planName: turnPlanName,
+    assistMode: turnAssistMode,
+    assists,
     rollback,
   };
 
@@ -377,6 +432,7 @@ export function AgentPanel({
             setConfirmFeedback('');
             setTodos([]);
             setThinking('');
+            setAssists([]);
             thinkingStepRef.current = -1;
             setRollback(null);
             setRollbackOpen(false);
@@ -475,6 +531,18 @@ export function AgentPanel({
           setConfirmReq((cur) => (cur && cur.confirmId === event.confirmId ? null : cur));
           break;
         }
+        case 'assist': {
+          const level = String(event.level || 'info');
+          const text = String(event.text || '').trim();
+          if (text) {
+            const stepNo = Number(event.step) || 0;
+            setAssists((prev) => [
+              ...prev.slice(-199),
+              { id: `assist-${Date.now()}-${prev.length}`, step: stepNo, level, text, at: Date.now() },
+            ]);
+          }
+          break;
+        }
         case 'thinking': {
           const stepNo = Number(event.step) || 0;
           const chunk = String(event.text || '');
@@ -529,7 +597,7 @@ export function AgentPanel({
       setBusySubmit(true);
       try {
         const live = liveRef.current;
-        const hasLiveTurn = Boolean(live.lastTask || live.steps.length || live.logs.length || live.thinking || live.result || live.error);
+        const hasLiveTurn = Boolean(live.lastTask || live.steps.length || live.logs.length || live.thinking || live.assists.length || live.result || live.error);
         if (hasLiveTurn) {
           setTurns((prev) => [
             ...prev,
@@ -547,6 +615,8 @@ export function AgentPanel({
               tokens: live.tokens,
               startedAt: live.startedAt,
               planName: live.planName || undefined,
+              assistMode: live.assistMode,
+              assists: live.assists,
               rollback: live.rollback,
             },
           ]);
@@ -557,8 +627,10 @@ export function AgentPanel({
         setSteps([]);
         setLogs([]);
         setThinking('');
+        setAssists([]);
         thinkingStepRef.current = -1;
         setTurnPlanName(planDoc ? planDoc.name : '');
+        setTurnAssistMode(Boolean(assistMode && planDoc));
         setResult('');
         setError('');
         setConfirmReq(null);
@@ -567,8 +639,8 @@ export function AgentPanel({
         setRollback(null);
         setRollbackOpen(false);
         setRollbackError('');
-        setPlanActive(planMode || Boolean(planDoc));
-        setPlanUsed(planMode || Boolean(planDoc));
+        setPlanActive(assistMode && planDoc ? false : planMode || Boolean(planDoc));
+        setPlanUsed(assistMode && planDoc ? false : planMode || Boolean(planDoc));
         setDurationMs(null);
         setTokens(null);
         setStartedAt(Date.now());
@@ -580,7 +652,8 @@ export function AgentPanel({
           protocol: session.protocol,
           task: finalTask,
           termId: termId || undefined,
-          planMode: planMode || Boolean(planDoc),
+          planMode: assistMode && planDoc ? false : planMode || Boolean(planDoc),
+          assistMode: Boolean(assistMode && planDoc),
           changePlan: planDoc ? { name: planDoc.name, content: planDoc.content } : undefined,
           session: {
             name: session.name,
@@ -600,7 +673,7 @@ export function AgentPanel({
         setBusySubmit(false);
       }
     },
-    [connected, onNotify, planDoc, planMode, session, termId]
+    [assistMode, connected, onNotify, planDoc, planMode, session, termId]
   );
 
   const handleResizeStart = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
@@ -805,6 +878,9 @@ export function AgentPanel({
     setLogs([]);
     setThinking('');
     setTurnPlanName('');
+    setTurnAssistMode(false);
+    setAssists([]);
+    setAssistMode(false);
     thinkingStepRef.current = -1;
     setResult('');
     setError('');
@@ -953,6 +1029,7 @@ export function AgentPanel({
               <div className="agent-message-meta">
                 你 · 任务
                 {turnPlanName && <span className="agent-turn-plan-tag">变更方案：{turnPlanName}</span>}
+                {turnAssistMode && <span className="agent-turn-assist-tag">辅助变更</span>}
               </div>
               <p>{task || lastTask}</p>
             </div>
@@ -972,6 +1049,8 @@ export function AgentPanel({
             {taskId && <span className="agent-meta mono agent-task-id">{taskId.slice(0, 8)}</span>}
           </div>
         )}
+
+        {assists.length > 0 && <AssistFeed items={assists} />}
 
         {thinking && (
           <details className="agent-thinking" open={running || status === 'error'}>
@@ -1096,7 +1175,10 @@ export function AgentPanel({
               <button
                 type="button"
                 className="agent-plan-doc-remove"
-                onClick={() => setPlanDoc(null)}
+                onClick={() => {
+                  setPlanDoc(null);
+                  setAssistMode(false);
+                }}
                 disabled={running}
                 aria-label="移除变更方案"
               >
@@ -1116,7 +1198,9 @@ export function AgentPanel({
             }}
             placeholder={
               planDoc
-                ? '已上传变更方案，可补充执行说明；Enter 发送并生成实施命令计划…'
+                ? assistMode
+                  ? '辅助变更模式：按方案手动操作，Agent 将持续观察并逐步校验…'
+                  : '已上传变更方案，可补充执行说明；Enter 发送并生成实施命令计划…'
                 : session.protocol === 'ssh'
                   ? '描述希望 Agent 在控制台完成的任务，Enter 发送，Shift+Enter 换行…'
                   : '描述希望 Agent 在远程桌面完成的任务，Enter 发送，Shift+Enter 换行…'
@@ -1144,13 +1228,23 @@ export function AgentPanel({
             </button>
             <button
               type="button"
-              className={`agent-plan-toggle ${planMode || planDoc ? 'on' : ''}`}
+              className={`agent-plan-toggle ${planMode || (planDoc && !assistMode) ? 'on' : ''}`}
               onClick={() => setPlanMode((v) => !v)}
               disabled={running || Boolean(planDoc)}
-              aria-pressed={planMode || Boolean(planDoc)}
+              aria-pressed={planMode || (Boolean(planDoc) && !assistMode)}
               data-tooltip={planDoc ? '已上传变更方案，自动启用计划确认：先给出实施命令，批准后执行' : '计划模式：先只读观察并提交执行计划，经你批准后才允许执行修改'}
             >
               <ListChecks size={12} /> 计划模式
+            </button>
+            <button
+              type="button"
+              className={`agent-plan-toggle agent-assist-toggle ${assistMode && planDoc ? 'on' : ''}`}
+              onClick={() => setAssistMode((v) => !v)}
+              disabled={running || !planDoc}
+              aria-pressed={Boolean(assistMode && planDoc)}
+              data-tooltip={planDoc ? '辅助变更模式：你手动按方案操作，Agent 只读观察并逐步校验提示，发现错误给出修复建议（不代替执行）' : '请先上传变更方案，再开启辅助变更模式'}
+            >
+              <Eye size={12} /> 辅助变更
             </button>
             <div className="agent-composer-actions">
               {!running && lastTask && (
@@ -1171,7 +1265,7 @@ export function AgentPanel({
               ) : (
                 <button type="submit" className="btn btn-primary btn-sm agent-run-btn" disabled={busySubmit || !connected || (!task.trim() && !planDoc)}>
                   {busySubmit ? <Loader2 size={14} className="spin" /> : <Play size={14} />}
-                  {planDoc ? '生成实施计划' : '开始任务'}
+                  {assistMode && planDoc ? '开始辅助变更' : planDoc ? '生成实施计划' : '开始任务'}
                 </button>
               )}
             </div>

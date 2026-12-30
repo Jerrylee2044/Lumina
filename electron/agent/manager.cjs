@@ -437,6 +437,7 @@ class AgentManager {
       audit,
       history: this.histories.get(sessionId) || [],
       changePlan: options.changePlan || null,
+      assistMode: Boolean(options.assistMode),
       emit: emitToRenderer,
       confirm,
       settings: {
@@ -484,7 +485,7 @@ class AgentManager {
         if (!runResult || typeof runResult !== 'object') return;
         const historyTask = String(runResult.task || task || '').trim();
         const planNote = options.changePlan && options.changePlan.content
-          ? `\n\n[已上传变更方案：${String(options.changePlan.name || '变更方案')}]\n${String(options.changePlan.content).slice(0, 4000)}`
+          ? `\n\n[已上传变更方案：${String(options.changePlan.name || '变更方案')}${options.assistMode ? '（辅助变更模式）' : ''}]\n${String(options.changePlan.content).slice(0, 4000)}`
           : '';
         let assistantText = String(runResult.result || '').trim();
         if (!assistantText) {

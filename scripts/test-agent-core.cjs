@@ -156,7 +156,7 @@ async function main() {
     }
 
     /* ---------------- runtime helpers ---------------- */
-    const makeRuntime = ({ script, handlers = {}, settings = {}, confirm, autoVerify = true, session = {}, timeoutOverrides = {}, decider = null, stream = false, tracker = null, changePlan = null, history = [] }) => {
+    const makeRuntime = ({ script, handlers = {}, settings = {}, confirm, autoVerify = true, session = {}, timeoutOverrides = {}, decider = null, stream = false, tracker = null, changePlan = null, history = [], assistMode = false }) => {
       const calls = [];
       const events = [];
       const audits = [];
@@ -240,6 +240,7 @@ async function main() {
         tracker,
         tools,
         changePlan,
+        assistMode,
         history,
         audit: { append: (entry) => audits.push(entry) },
         emit: (e) => events.push(e),
@@ -1050,6 +1051,40 @@ async function main() {
           thinkingEvents.some((e) => e.step === 1 && String(e.text).includes('先分析目标主机')) &&
           thinkingEvents.some((e) => e.step === 2 && String(e.text).includes('信息已经足够')),
         JSON.stringify({ status: thinkingRes.status, events: thinkingEvents.map((e) => ({ step: e.step, text: String(e.text).slice(0, 20) })) })
+      );
+    }
+
+    /* ---------------- runtime: assisted change mode ---------------- */
+    {
+      const assistRun = makeRuntime({
+        script: [
+          { toolCalls: [{ name: 'todo_write', args: { items: [{ content: '步骤 1：创建目录', status: 'pending' }, { content: '步骤 2：写入配置', status: 'pending' }] } }] },
+          { toolCalls: [{ name: 'ssh_exec', args: { command: 'touch /tmp/assist-should-block' } }] },
+          { content: '【步骤校验】第 1 步：尚未完成，未检测到目录创建；【下一步提示】请手动执行步骤 1。', toolCalls: [] },
+          { content: '【步骤校验】第 2 步：通过，配置内容正确；【下一步提示】继续步骤 3。', toolCalls: [] },
+        ],
+        handlers: { ssh_exec: () => ({ success: true, exitCode: 0, stdout: '', stderr: '' }) },
+        settings: { safetyMode: 'full', assistPollMs: 5, maxSteps: 4 },
+        changePlan: { name: 'assist.md', content: '# 变更步骤\n1. mkdir\n2. 写入配置' },
+        assistMode: true,
+      });
+      const assistRes = await assistRun.runtime.run('');
+      const assistEvents = assistRun.events.filter((e) => e.type === 'assist');
+      const blockedStep = assistRun.events.find((e) => e.type === 'step' && e.tool === 'ssh_exec' && e.status === 'blocked');
+      const firstSystem = assistRun.modelCalls[0].messages.find((m) => m.role === 'system');
+      const firstUser = assistRun.modelCalls[0].messages.find((m) => m.role === 'user');
+      check(
+        'assisted change mode parses plan, blocks agent mutations, and emits step validation guidance',
+        firstSystem && String(firstSystem.content).includes('变更辅助模式') &&
+          firstUser && String(firstUser.content).includes('# 变更步骤') &&
+          blockedStep && String(blockedStep.error).includes('辅助变更模式') &&
+          !assistRun.calls.some((c) => c.name === 'ssh_exec') &&
+          assistEvents.length >= 2 &&
+          assistEvents.some((e) => String(e.text).includes('【步骤校验】第 1 步')) &&
+          assistEvents.some((e) => e.level === 'ok' && String(e.text).includes('通过')) &&
+          assistRun.events.some((e) => e.type === 'todo') &&
+          assistRun.audits.some((a) => a.type === 'assist_mode_blocked' && a.tool === 'ssh_exec'),
+        JSON.stringify({ status: assistRes.status, blocked: Boolean(blockedStep), assistEvents: assistEvents.map((e) => e.level), calls: assistRun.calls.map((c) => c.name) })
       );
     }
 

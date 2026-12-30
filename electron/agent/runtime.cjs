@@ -594,13 +594,15 @@ class AgentRuntime {
     this.safetyMode = normalizeSafetyMode(this.settings.safetyMode);
     this.vision = this.settings.vision !== false;
     this.changePlan = normalizeChangePlan(deps.changePlan);
+    this.assistMode = Boolean(deps.assistMode);
+    this.assistPollMs = Math.min(15000, Math.max(50, Number(this.settings.assistPollMs) > 0 ? Number(this.settings.assistPollMs) : 4000));
     this.history = Array.isArray(deps.history)
       ? deps.history
           .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string' && m.content.trim())
           .map((m) => ({ role: m.role, content: m.content }))
       : [];
     this.planApproved = false;
-    this.planMode = Boolean(this.settings.planMode) || Boolean(this.changePlan);
+    this.planMode = !this.assistMode && (Boolean(this.settings.planMode) || Boolean(this.changePlan));
     this.autoCompact = this.settings.autoCompact !== false;
     this.permissionRules = this.settings.permissionRules || '';
     this.compactTriggerChars = Number(this.settings.compactTriggerChars) > 0 ? Number(this.settings.compactTriggerChars) : 32000;
@@ -852,6 +854,21 @@ class AgentRuntime {
                   tool: call.name,
                   summary: decision.summary,
                 });
+              } else if (this.assistMode && call.name !== 'todo_write' && (call.name === 'exit_plan_mode' || !isPlanModeAllowed(call.name, execArgs))) {
+                result = {
+                  success: false,
+                  blocked: true,
+                  assistMode: true,
+                  risk: decision.risk,
+                  error: '辅助变更模式仅允许只读观察；请由工程师手动执行变更操作，Agent 不代为执行',
+                };
+                this._log('warn', `辅助变更模式阻止非只读操作：${decision.summary}（仅允许只读观察）`, { step: stepCount, tool: call.name });
+                this._audit({
+                  type: 'assist_mode_blocked',
+                  step: stepCount,
+                  tool: call.name,
+                  summary: decision.summary,
+                });
               } else if (decision.requiresConfirm) {
                 const binding = createConfirmBinding(call.name, execArgs);
                 const confirmId = `cfm_${crypto.randomUUID()}`;
@@ -1002,12 +1019,27 @@ class AgentRuntime {
       this._emit({ type: 'state', status: 'error', error: err.error });
       return err;
     }
-    if (this.changePlan) this.planMode = true;
+    if (this.changePlan && !this.assistMode) this.planMode = true;
+    else if (this.assistMode) this.planMode = false;
     const startedAt = this.now();
     const deadline = startedAt + this.taskTimeoutMs;
     const signal = this.abortController.signal;
     const systemParts = [buildSystemPrompt(this.session, { ...this.settings, planMode: this.planMode })];
-    if (this.changePlan) {
+    if (this.assistMode) {
+      systemParts.push([
+        '## 变更辅助模式（Assist Mode）',
+        '你是变更辅助观察员。工程师会按上传的变更方案手动执行操作，你不得代替工程师执行任何变更命令（写文件、启动/停止服务、安装、删除、修改配置等都会被运行时拦截）。',
+        '允许：只读观察（observe_terminal、ssh_system_status、ssh_list_processes、只读 ssh_exec 如 ls/cat/grep/ss/ps/tail/sleep、gui_screenshot、ui_snapshot、gui_inspect）和 todo_write 维护步骤进度。',
+        '工作流程：',
+        '1. 先仔细阅读方案全文，用 todo_write 将方案拆解为可校验的步骤清单（初始 pending），并给出第 1 步操作提示与预期校验点。',
+        '2. 之后持续只读观察工程师的手动操作与远程状态（终端输出、文件/目录、进程、端口、桌面画面），每完成一步就更新 todo 状态并输出校验结论。',
+        '3. 每次回复格式清晰简洁（2–6 行）：【步骤校验】第 N 步：通过 / 未完成 / 异常 + 依据；如发现错误输出【错误提示】原因 + 修复建议；并给出【下一步提示】。',
+        '4. 如果当前没有变化，用一句话说明正在等待，不要重复整段方案；不要执行任何变更操作。',
+      ].join('\n'));
+      if (this.changePlan) {
+        systemParts.push(`当前辅助的变更方案：《${this.changePlan.name}》`);
+      }
+    } else if (this.changePlan) {
       systemParts.push([
         `## 变更方案执行流程（${this.changePlan.name}）`,
         '用户上传了变更方案文档，当前强制开启计划模式，必须按以下流程执行：',
@@ -1019,12 +1051,11 @@ class AgentRuntime {
     }
     const userParts = [`任务：${taskText}`];
     if (this.changePlan) {
-      userParts.push(`变更方案《${this.changePlan.name}》内容如下：
-<<<PLAN
-${this.changePlan.content}
-PLAN>>>
-
-请先理解方案并提交实施命令计划，等待人工确认后再执行。`);
+      userParts.push(
+        this.assistMode
+          ? `变更方案《${this.changePlan.name}》内容如下：\n<<<PLAN\n${this.changePlan.content}\nPLAN>>>\n\n当前为辅助变更模式：请先理解方案并拆解步骤、给出第一步操作提示，随后持续只读观察我的手动操作并逐步校验；不要执行任何变更命令。`
+          : `变更方案《${this.changePlan.name}》内容如下：\n<<<PLAN\n${this.changePlan.content}\nPLAN>>>\n\n请先理解方案并提交实施命令计划，等待人工确认后再执行。`
+      );
     }
     const messages = [
       { role: 'system', content: systemParts.join('\n\n') },
@@ -1472,6 +1503,34 @@ PLAN>>>
         if (content.trim()) this._log('info', content.trim().slice(0, 1200));
 
         if (!calls.length) {
+          if (this.assistMode) {
+            const tip = content.trim();
+            if (tip) {
+              const level = /(错误|异常|失败|未通过|不符合|有问题|风险|阻塞)/.test(tip)
+                ? 'error'
+                : /(警告|注意|未完成|待确认|疑似|缺少)/.test(tip)
+                  ? 'warn'
+                  : /(通过|完成|正确|正常|已生效|已就绪)/.test(tip)
+                    ? 'ok'
+                    : 'info';
+              this._emit({ type: 'assist', step: stepCount, level, text: tip });
+              this._log(level === 'error' ? 'warn' : 'info', `【辅助校验】${tip.slice(0, 1200)}`, { step: stepCount, tool: 'assist' });
+            } else {
+              this._log('info', '等待工程师继续操作…', { step: stepCount, tool: 'assist' });
+            }
+            messages.push({
+              role: 'user',
+              content: '继续只读观察工程师的手动操作和远程状态（终端输出、文件、进程、端口或桌面画面），判断当前步骤是否完成或出错：完成则校验通过并更新待办、提示下一步；发现错误给出原因与修复建议；无变化请用一句话说明等待。不要执行任何变更命令。',
+            });
+            const sleepEnd = this.now() + this.assistPollMs;
+            while (this.now() < sleepEnd) {
+              checkCancel();
+              await this.sleep(Math.min(200, Math.max(0, sleepEnd - this.now())));
+            }
+            checkCancel();
+            checkDeadline();
+            continue;
+          }
           finalResult = content.trim() || '任务已完成';
           finish('done', finalResult, '');
           break;

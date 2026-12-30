@@ -2,7 +2,7 @@
 
 本文档面向参与 Lumina 开发与维护的工程师，覆盖环境准备、架构与模块地图、Agent 运行时约定、安全规则、测试体系、打包发布流程和常见调试方法。面向用户的安装与使用说明见根目录 [README.md](../README.md)，版本演进与问题排查记录见 [DEVELOPMENT_LOG.md](DEVELOPMENT_LOG.md)。
 
-> 当前版本：v1.10.1（2026-12-29）。项目开发目录：`/home/jerrylee/Project/Lumina`（Git 仓库）。
+> 当前版本：v1.11.0（2026-12-30）。项目开发目录：`/home/jerrylee/Project/Lumina`（Git 仓库）。
 
 ## 1. 快速开始
 
@@ -198,6 +198,7 @@ User → AgentPanel → window.lumina.agent.start (IPC)
 - **思考与结果展示**：流式 `delta.reasoning_content` 通过 `thinking` 事件实时推送，非流式 `message.reasoning_content` 也会发出；结果由 `MarkdownView` 安全渲染（标题/列表/代码块/表格/引用/链接/行内代码），不再直接输出纯文本。
 - **上下文压缩**：超过阈值（默认约 32k 字符，至少 3 步）调用模型生成交接摘要，保留用户任务与最近消息，维持 tool 配对；失败回退确定性裁剪（`compactMessages`，最多保留最近 2 张截图、工具输出截断、总上限约 48k 字符）。
 - **Plan 模式**：只允许白名单只读工具/只读命令；`exit_plan_mode` 弹出计划审阅确认，批准后退出计划模式，拒绝可带反馈；计划审批与普通动作确认都使用 `createConfirmBinding` 哈希绑定，确认后内容变化必须拒绝执行。
+- **辅助变更模式**：`agent.start` 携带 `assistMode: true` 与 `changePlan` 时，运行时强制只读（允许 `todo_write` 与只读观察，其余变更工具被拦截并写 `assist_mode_blocked` 审计）；模型输出无工具调用时会解析为 `assist` 事件（按通过/未完成/异常/提示分级）推送并循环继续观察（`assistPollMs` 默认 4000ms），系统提示要求拆分步骤、逐步校验、错误提示与修复建议；UI 以「变更辅助校验」卡片序列展示。
 - **变更方案流程**：`agent.start` 可携带 `changePlan: { name, content }`（限制 200 KB 文本）；上传支持文本方案与 Word `.docx`（渲染进程读取文件字节，经 `agent:extract-plan` 在 `electron/agent/plan-doc.cjs` 中解析 ZIP 与 `word/document.xml` 提取正文）；存在方案时强制开启计划模式并把方案全文注入用户消息与系统提示，要求先只读核查并通过 `exit_plan_mode` 提交逐条实施命令，批准后才执行。批准后 `evaluatePolicy` 以 `allowHighRiskConfirm` 将 `ssh_exec` 高风险分类转为 `highRisk` + `requiresConfirm`（仅限该流程，默认仍硬拦截）；高风险确认被拒绝或未通过时抛出 `AgentStopError('high_risk_aborted')` 立即中断任务。
 - **流式与批量**：`createModelClient` 支持 SSE 流式，`gui_commands` 的 `commands` 参数可流式增量解析并逐行执行；执行中的每行仍走策略与确认。批量任一失败/拦截跳过后续行，批次结束统一验证。
 - **快决策器**：配置后对非只读/低风险动作做风险打分（默认阈值 0.6 转确认），对 GUI 动作后截图做语义完成度判断；不可用时降级为规则与截图哈希，不阻塞主流程。

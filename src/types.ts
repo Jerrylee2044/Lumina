@@ -517,6 +517,7 @@ export interface LuminaApi {
       safetyMode?: AgentSafetyMode;
       planMode?: boolean;
       changePlan?: { name: string; content: string } | null;
+      assistMode?: boolean;
       session?: { name?: string; host?: string; port?: number; width?: number; height?: number };
     }) => Promise<{ ok: boolean; taskId: string }>;
     cancel: (sessionId: string) => Promise<{ canceled: boolean }>;

@@ -78,6 +78,10 @@ function readBody(req) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ choices: [{ message }], usage: { total_tokens: 42 } }));
     };
+    if (task.includes('辅助变更测试方案')) {
+      send({ role: 'assistant', content: '【步骤校验】第 1 步：未完成，等待手动创建测试目录；【下一步提示】请按方案手动执行步骤 1。' });
+      return;
+    }
     if (task.includes('Harness测试')) {
       if (toolCount === 0) {
         send({
@@ -420,6 +424,29 @@ function readBody(req) {
         !JSON.stringify(requests).includes('sk-test-secret-key'),
       `auditBytes=${auditRaw.length}`
     );
+
+    /* ---------------- Assisted change mode ---------------- */
+    const assistPlanPath = '/tmp/lumina-e2e-assist-plan.md';
+    fs.writeFileSync(assistPlanPath, '# 辅助变更测试方案\n步骤 1：创建测试目录\n步骤 2：写入配置文件\n', 'utf8');
+    await page.locator('.agent-panel .agent-plan-file-input').setInputFiles(assistPlanPath);
+    await page.waitForTimeout(250);
+    await page.locator('.agent-panel .agent-assist-toggle').click();
+    const assistRunLabel = (await page.locator('.agent-panel .agent-run-btn').innerText()).trim();
+    await page.locator('.agent-panel .agent-run-btn').click();
+    await page.waitForSelector('.agent-panel .agent-assist-feed', { timeout: 10000 });
+    const assistText = (await page.locator('.agent-panel').innerText()).replace(/\n+/g, ' | ');
+    check(
+      'assisted change mode uploads a plan, observes manually, and shows step validation guidance',
+      assistRunLabel.includes('开始辅助变更') &&
+        assistText.includes('辅助变更') &&
+        assistText.includes('变更辅助校验') &&
+        assistText.includes('步骤校验') &&
+        assistText.includes('下一步提示'),
+      JSON.stringify({ label: assistRunLabel, sample: assistText.slice(-260) })
+    );
+    await page.locator('.agent-panel .agent-stop-btn').click();
+    await page.waitForFunction(() => !document.querySelector('.agent-panel .agent-stop-btn'), null, { timeout: 6000 }).catch(() => {});
+    fs.rmSync(assistPlanPath, { force: true });
 
     /* ---------------- Connection editor override ---------------- */
     await page.locator('.session-workspace.active .icon-btn[data-tooltip="会话 Agent"]').click();
