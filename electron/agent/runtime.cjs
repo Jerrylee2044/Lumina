@@ -712,7 +712,10 @@ function parseAssistVerdict(segment) {
 
 function parseAssistError(segment) {
   const { stepLabel, rest: afterStep } = takeAssistStepLabel(segment);
-  let text = afterStep.replace(/^[\s：:，,。；;\-—]+/, '').trim();
+  let text = afterStep
+    .replace(/^[\s：:，,。；;\-—]+/, '')
+    .replace(/^(异常|错误|失败)\s*(?:[—\-:：]\s*)?/, '')
+    .trim();
   let detail = text;
   let fix = '';
   const split = text.match(/^(.{4,}?)[，,；;]\s*((?:请|建议|需要|需|应|务必|可以|请勿|改为|改用|修正|调整|确认|检查|执行|删除|替换)[\s\S]+)$/);
@@ -1339,6 +1342,7 @@ class AgentRuntime {
     const recentActs = new Map();
     const actionCounts = new Map();
     let todos = [];
+    let lastAssistSignature = '';
     let lastCompactStep = -Infinity;
     const todoSummaryText = () =>
       todos.length ? `\n当前任务清单：${todos.map((t) => `[${t.status}] ${t.content}`).join('；')}` : '';
@@ -1784,8 +1788,15 @@ class AgentRuntime {
               const normalized = normalizeAssistAdvice(tip, { step: stepCount });
               const text = normalized ? normalized.text : tip;
               const level = normalized ? normalized.level : classifyAssistLevel(text);
-              this._emit({ type: 'assist', step: stepCount, level, text, advice: normalized ? normalized.advice : undefined });
-              this._log(level === 'error' ? 'warn' : 'info', text.replace(/\n+/g, ' ｜ ').slice(0, 600), { step: stepCount, tool: 'assist' });
+              const advice = normalized ? normalized.advice : undefined;
+              const signature = advice
+                ? [level, advice.kind, advice.verdict, advice.stepLabel, advice.detail, advice.next, advice.command].join('|')
+                : `${level}|${text}`;
+              if (signature !== lastAssistSignature) {
+                lastAssistSignature = signature;
+                this._emit({ type: 'assist', step: stepCount, level, text, advice });
+                this._log(level === 'error' ? 'warn' : 'info', text.replace(/\n+/g, ' ｜ ').slice(0, 600), { step: stepCount, tool: 'assist' });
+              }
             } else {
               this._log('info', '等待工程师继续操作…', { step: stepCount, tool: 'assist' });
             }

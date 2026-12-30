@@ -32,6 +32,7 @@ function readBody(req) {
 (async () => {
   const requests = [];
   const authHeaders = [];
+  let assistMockCount = 0;
   const mock = http.createServer(async (req, res) => {
     if (req.method !== 'POST' || !req.url.endsWith('/chat/completions')) {
       res.writeHead(404);
@@ -78,17 +79,29 @@ function readBody(req) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ choices: [{ message }], usage: { total_tokens: 42 } }));
     };
-    if (task.includes('辅助变更测试方案')) {
-      send({
-        role: 'assistant',
-        content: [
-          '### 步骤校验',
-          '**第 1 步：尚未完成**',
-          '- 依据：等待手动创建测试目录',
-          '- 下一步：请按方案手动执行步骤 1',
-          '检查命令：ls -ld /tmp/lumina-assist-demo',
-        ].join('\n'),
-      });
+    if (task.includes('辅助变更测试方案') || task.includes('只读观察工程师已产生的终端输出')) {
+      assistMockCount += 1;
+      if (assistMockCount === 1) {
+        send({
+          role: 'assistant',
+          content: [
+            '### 步骤校验',
+            '**第 1 步：尚未完成**',
+            '- 依据：等待手动创建测试目录',
+            '- 下一步：请按方案手动执行步骤 1',
+            '检查命令：ls -ld /tmp/lumina-assist-demo',
+          ].join('\n'),
+        });
+      } else {
+        send({
+          role: 'assistant',
+          content: [
+            '【错误提示】第 1 步 异常 — 检测到目录权限不足',
+            '【修复建议】请检查 /tmp 权限后重试',
+            '【建议命令】ls -ld /tmp',
+          ].join('\n'),
+        });
+      }
       return;
     }
     if (task.includes('Harness测试')) {
@@ -445,12 +458,21 @@ function readBody(req) {
     await page.waitForSelector('.agent-panel .agent-assist-dock', { timeout: 10000 });
     await page.waitForFunction(() => document.querySelector('.agent-assist-dock .agent-assist-latest'), null, { timeout: 8000 });
     const assistText = (await page.locator('.agent-panel').innerText()).replace(/\n+/g, ' | ');
+    await page.waitForSelector('.agent-assist-dock .agent-assist-new-btn', { timeout: 9000 });
+    const lockedDockText = (await page.locator('.agent-assist-dock').innerText()).replace(/\n+/g, ' | ');
     await page.locator('.agent-assist-dock .agent-assist-link', { hasText: '全部记录' }).click();
     await page.waitForSelector('.agent-assist-history-modal .agent-assist-feed', { timeout: 4000 });
     const assistHistoryText = (await page.locator('.agent-assist-history-modal').innerText()).replace(/\n+/g, ' | ');
     await page.locator('.agent-assist-history-modal .modal-foot .btn-primary').click();
+    await page.locator('.agent-assist-dock .agent-assist-new-btn').click();
+    await page.waitForFunction(
+      () => (document.querySelector('.agent-assist-dock .agent-assist-latest')?.textContent || '').includes('检测到目录权限不足'),
+      null,
+      { timeout: 4000 }
+    );
+    const unlockedDockText = (await page.locator('.agent-assist-dock').innerText()).replace(/\n+/g, ' | ');
     check(
-      'assisted change mode shows a concise structured advice dock (step/verdict/detail/next/command) with full history',
+      'assisted change mode shows structured advice, locks abnormal advice against polling refresh, and queues new advice for review',
       assistRunLabel.includes('开始辅助变更') &&
         assistText.includes('辅助变更') &&
         assistText.includes('变更辅助建议') &&
@@ -463,9 +485,16 @@ function readBody(req) {
         assistText.includes('ls -ld /tmp/lumina-assist-demo') &&
         !assistText.includes('###') &&
         !assistText.includes('**') &&
+        lockedDockText.includes('已暂停刷新') &&
+        lockedDockText.includes('查看新建议（1）') &&
+        lockedDockText.includes('等待手动创建测试目录') &&
+        !lockedDockText.includes('检测到目录权限不足') &&
         assistHistoryText.includes('变更辅助建议记录') &&
-        assistHistoryText.includes('未完成'),
-      JSON.stringify({ label: assistRunLabel, sample: assistText.slice(-320), history: assistHistoryText.slice(0, 200) })
+        assistHistoryText.includes('未完成') &&
+        assistHistoryText.includes('检测到目录权限不足') &&
+        unlockedDockText.includes('检测到目录权限不足') &&
+        !unlockedDockText.includes('已暂停刷新'),
+      JSON.stringify({ label: assistRunLabel, locked: lockedDockText.slice(0, 300), unlocked: unlockedDockText.slice(0, 220), history: assistHistoryText.slice(0, 220) })
     );
     await page.locator('.agent-panel .agent-stop-btn').click();
     await page.waitForFunction(() => !document.querySelector('.agent-panel .agent-stop-btn'), null, { timeout: 6000 }).catch(() => {});

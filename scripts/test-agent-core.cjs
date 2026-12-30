@@ -1063,6 +1063,7 @@ async function main() {
           { toolCalls: [{ name: 'ssh_system_status', args: {} }] },
           { toolCalls: [{ name: 'observe_terminal', args: {} }] },
           { content: '【步骤校验】第 1 步：尚未完成，未检测到目录创建；【下一步提示】请手动执行步骤 1。', toolCalls: [] },
+          { content: '【步骤校验】第 1 步：尚未完成，未检测到目录创建；【下一步提示】请手动执行步骤 1。', toolCalls: [] },
           { content: '【步骤校验】第 2 步：通过，配置内容正确；【下一步提示】继续步骤 3。', toolCalls: [] },
           { content: '【观察】两个预判提醒，请勿误判为失败：附录 B 名称与步骤 6 不同属于文档瑕疵。', toolCalls: [] },
           { content: '【错误提示】步骤 4 配置文件端口与方案不一致，请修正 LISTEN_PORT=18080。', toolCalls: [] },
@@ -1072,7 +1073,7 @@ async function main() {
           ssh_system_status: () => ({ success: true, hostname: 'demo' }),
           observe_terminal: () => ({ success: true, output: '工程师手动输出：mkdir ok' }),
         },
-        settings: { safetyMode: 'full', assistPollMs: 5, maxSteps: 8 },
+        settings: { safetyMode: 'full', assistPollMs: 5, maxSteps: 9 },
         changePlan: { name: 'assist.md', content: '# 变更步骤\n1. mkdir\n2. 写入配置' },
         assistMode: true,
       });
@@ -1090,7 +1091,8 @@ async function main() {
           blockedStatus && String(blockedStatus.error).includes('红线') &&
           !assistRun.calls.some((c) => c.name === 'ssh_exec' || c.name === 'ssh_system_status') &&
           assistRun.calls.some((c) => c.name === 'observe_terminal') &&
-          assistEvents.length >= 2 &&
+          assistEvents.length === 4 &&
+          assistEvents.filter((e) => String(e.text).includes('【步骤校验】第 1 步')).length === 1 &&
           assistEvents.some((e) => String(e.text).includes('【步骤校验】第 1 步')) &&
           assistEvents.some((e) => e.level === 'ok' && String(e.text).includes('通过')) &&
           assistEvents.some((e) => e.level === 'info' && String(e.text).includes('请勿误判为失败')) &&

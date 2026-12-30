@@ -149,6 +149,17 @@ function assistStepText(item: AgentAssistItem) {
   return item.step ? `第 ${item.step} 步` : '';
 }
 
+function assistSignature(item: AgentAssistItem) {
+  const a = item.advice;
+  return a
+    ? [item.level, a.kind || '', a.verdict || '', a.stepLabel || '', a.detail || '', a.next || '', a.command || ''].join('|')
+    : `${item.level}|${item.text}`;
+}
+
+function isAssistNoiseWhileLocked(item: AgentAssistItem) {
+  return Boolean(item.advice && item.advice.kind === 'observe' && !item.advice.stepLabel);
+}
+
 function AssistFeed({ items }: { items: AgentAssistItem[] }) {
   if (!items.length) return null;
   return (
@@ -370,8 +381,12 @@ export function AgentPanel({
   const [assistMode, setAssistMode] = useState(false);
   const [turnAssistMode, setTurnAssistMode] = useState(false);
   const [assists, setAssists] = useState<AgentAssistItem[]>([]);
+  const [lockedAssistId, setLockedAssistId] = useState<string | null>(null);
   const [assistHistoryOpen, setAssistHistoryOpen] = useState(false);
   const thinkingStepRef = useRef<number>(-1);
+  const lockedAssistRef = useRef<string | null>(null);
+  const lastAssistSigRef = useRef('');
+  const assistSeqRef = useRef(0);
   const [status, setStatus] = useState<'idle' | 'starting' | 'running' | 'done' | 'error' | 'cancelled'>('idle');
   const [taskId, setTaskId] = useState('');
   const [steps, setSteps] = useState<AgentStepView[]>([]);
@@ -499,6 +514,9 @@ export function AgentPanel({
             setTodos([]);
             setThinking('');
             setAssists([]);
+            setLockedAssistId(null);
+            lockedAssistRef.current = null;
+            lastAssistSigRef.current = '';
             thinkingStepRef.current = -1;
             setRollback(null);
             setRollbackOpen(false);
@@ -606,17 +624,24 @@ export function AgentPanel({
               event.advice && typeof event.advice === 'object'
                 ? (event.advice as AgentAssistAdvice)
                 : undefined;
-            setAssists((prev) => [
-              ...prev.slice(-199),
-              {
-                id: `assist-${Date.now()}-${prev.length}`,
-                step: stepNo,
-                level,
-                text,
-                at: Date.now(),
-                ...(advice ? { advice } : {}),
-              },
-            ]);
+            assistSeqRef.current += 1;
+            const item: AgentAssistItem = {
+              id: `assist-${Date.now()}-${assistSeqRef.current}`,
+              step: stepNo,
+              level,
+              text,
+              at: Date.now(),
+              ...(advice ? { advice } : {}),
+            };
+            const signature = assistSignature(item);
+            if (signature === lastAssistSigRef.current) break;
+            if (lockedAssistRef.current && isAssistNoiseWhileLocked(item)) break;
+            lastAssistSigRef.current = signature;
+            setAssists((prev) => [...prev.slice(-199), item]);
+            if (!lockedAssistRef.current && (level === 'warn' || level === 'error')) {
+              lockedAssistRef.current = item.id;
+              setLockedAssistId(item.id);
+            }
           }
           break;
         }
@@ -705,6 +730,9 @@ export function AgentPanel({
         setLogs([]);
         setThinking('');
         setAssists([]);
+        setLockedAssistId(null);
+        lockedAssistRef.current = null;
+        lastAssistSigRef.current = '';
         setAssistHistoryOpen(false);
         thinkingStepRef.current = -1;
         setTurnPlanName(planDoc ? planDoc.name : '');
@@ -958,6 +986,9 @@ export function AgentPanel({
     setTurnPlanName('');
     setTurnAssistMode(false);
     setAssists([]);
+    setLockedAssistId(null);
+    lockedAssistRef.current = null;
+    lastAssistSigRef.current = '';
     setAssistHistoryOpen(false);
     setAssistMode(false);
     thinkingStepRef.current = -1;
@@ -987,6 +1018,10 @@ export function AgentPanel({
 
   const modeConfigured = Boolean(settings.agentBaseUrl && settings.agentModel);
   const latestAssist = assists.length ? assists[assists.length - 1] : null;
+  const lockedIndex = lockedAssistId ? assists.findIndex((item) => item.id === lockedAssistId) : -1;
+  const lockedAssist = lockedIndex >= 0 ? assists[lockedIndex] : null;
+  const displayedAssist = lockedAssist || latestAssist;
+  const pendingAssistCount = lockedAssist ? Math.max(0, assists.length - 1 - lockedIndex) : 0;
 
   const suggestions = session.protocol === 'ssh'
     ? ['查看当前资源占用并说明原因', '列出当前目录结构与最近修改的文件', '检查关键服务运行状态']
@@ -1244,21 +1279,38 @@ export function AgentPanel({
       </div>
 
       {turnAssistMode && (assists.length > 0 || running) && (
-        <section className={`agent-assist-dock level-${latestAssist ? latestAssist.level : 'info'}`}>
+        <section className={`agent-assist-dock level-${displayedAssist ? displayedAssist.level : 'info'}`}>
           <div className="agent-assist-dock-head">
             <div className="agent-assist-dock-title">
               <ShieldCheck size={13} />
               <span>变更辅助建议</span>
               <em>{assists.length}</em>
+              {lockedAssist && (
+                <span className="agent-assist-lock-pill" title="异常/警告建议已锁定显示，新的轮询结果不会覆盖当前内容">
+                  已暂停刷新
+                </span>
+              )}
             </div>
             <div className="agent-assist-dock-actions">
-              {latestAssist && (
+              {lockedAssist && pendingAssistCount > 0 && (
+                <button
+                  type="button"
+                  className="agent-assist-link agent-assist-new-btn"
+                  onClick={() => {
+                    lockedAssistRef.current = null;
+                    setLockedAssistId(null);
+                  }}
+                >
+                  查看新建议（{pendingAssistCount}）
+                </button>
+              )}
+              {displayedAssist && (
                 <button
                   type="button"
                   className="agent-assist-link"
                   onClick={() => {
                     window.lumina.clipboard
-                      .writeText(latestAssist.text)
+                      .writeText(displayedAssist.text)
                       .then(() => onNotify('已复制辅助建议', 'success', 1600))
                       .catch(() => onNotify('复制辅助建议失败', 'error'));
                   }}
@@ -1276,16 +1328,16 @@ export function AgentPanel({
               </button>
             </div>
           </div>
-          {latestAssist ? (
-            <div className={`agent-assist-latest level-${latestAssist.level}`}>
+          {displayedAssist ? (
+            <div className={`agent-assist-latest level-${displayedAssist.level}`}>
               <div className="agent-assist-head">
-                <span className="agent-assist-badge">{ASSIST_LEVEL_LABEL[latestAssist.level] || latestAssist.level}</span>
-                {assistStepText(latestAssist) ? <span className="agent-assist-step">{assistStepText(latestAssist)}</span> : null}
+                <span className="agent-assist-badge">{ASSIST_LEVEL_LABEL[displayedAssist.level] || displayedAssist.level}</span>
+                {assistStepText(displayedAssist) ? <span className="agent-assist-step">{assistStepText(displayedAssist)}</span> : null}
                 <span className="agent-assist-time">
-                  {new Date(latestAssist.at).toLocaleTimeString('zh-CN', { hour12: false })}
+                  {new Date(displayedAssist.at).toLocaleTimeString('zh-CN', { hour12: false })}
                 </span>
               </div>
-              <AssistAdviceBody item={latestAssist} />
+              <AssistAdviceBody item={displayedAssist} />
             </div>
           ) : (
             <div className="agent-assist-waiting">Agent 正在观察终端输出/桌面画面，等待给出第一步校验建议…</div>
