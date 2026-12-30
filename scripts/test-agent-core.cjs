@@ -1064,13 +1064,15 @@ async function main() {
           { toolCalls: [{ name: 'observe_terminal', args: {} }] },
           { content: '【步骤校验】第 1 步：尚未完成，未检测到目录创建；【下一步提示】请手动执行步骤 1。', toolCalls: [] },
           { content: '【步骤校验】第 2 步：通过，配置内容正确；【下一步提示】继续步骤 3。', toolCalls: [] },
+          { content: '【观察】两个预判提醒，请勿误判为失败：附录 B 名称与步骤 6 不同属于文档瑕疵。', toolCalls: [] },
+          { content: '【错误提示】步骤 4 配置文件端口与方案不一致，请修正 LISTEN_PORT=18080。', toolCalls: [] },
         ],
         handlers: {
           ssh_exec: () => ({ success: true, exitCode: 0, stdout: '', stderr: '' }),
           ssh_system_status: () => ({ success: true, hostname: 'demo' }),
           observe_terminal: () => ({ success: true, output: '工程师手动输出：mkdir ok' }),
         },
-        settings: { safetyMode: 'full', assistPollMs: 5, maxSteps: 6 },
+        settings: { safetyMode: 'full', assistPollMs: 5, maxSteps: 8 },
         changePlan: { name: 'assist.md', content: '# 变更步骤\n1. mkdir\n2. 写入配置' },
         assistMode: true,
       });
@@ -1091,6 +1093,8 @@ async function main() {
           assistEvents.length >= 2 &&
           assistEvents.some((e) => String(e.text).includes('【步骤校验】第 1 步')) &&
           assistEvents.some((e) => e.level === 'ok' && String(e.text).includes('通过')) &&
+          assistEvents.some((e) => e.level === 'info' && String(e.text).includes('请勿误判为失败')) &&
+          assistEvents.some((e) => e.level === 'error' && String(e.text).includes('【错误提示】')) &&
           assistRun.events.some((e) => e.type === 'todo') &&
           assistRun.audits.filter((a) => a.type === 'assist_mode_blocked').length >= 2,
         JSON.stringify({ status: assistRes.status, blocked: Boolean(blockedStep), assistEvents: assistEvents.map((e) => e.level), calls: assistRun.calls.map((c) => c.name), audits: assistRun.audits.filter((a) => a.type === 'assist_mode_blocked').map((a) => a.tool) })
@@ -1712,6 +1716,28 @@ async function main() {
           fallback.toolCalls.length === 1 &&
           fallback.toolCalls[0].args.x === 1,
         JSON.stringify({ streamed: streamed.toolCalls.map((t) => ({ name: t.name, args: t.args })), reasoning: streamed.reasoningContent, deltas: deltas.length })
+      );
+
+      let retryAttempts = 0;
+      const retryClient = createModelClient({
+        baseUrl: 'http://mock.local/v1',
+        model: 'retry-model',
+        apiKey: 'k',
+        fetchImpl: async () => {
+          retryAttempts += 1;
+          if (retryAttempts === 1) throw new TypeError('fetch failed');
+          return {
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify({ choices: [{ message: { role: 'assistant', content: '重试成功' } }], usage: { total_tokens: 5 } }),
+          };
+        },
+      });
+      const retryRes = await retryClient.chat([{ role: 'user', content: 'hi' }], [], { timeoutMs: 5000 });
+      check(
+        'model client retries transient fetch failures before giving up',
+        retryAttempts === 2 && retryRes.content === '重试成功',
+        JSON.stringify({ attempts: retryAttempts, content: retryRes.content })
       );
 
       const reasoningRun = makeRuntime({

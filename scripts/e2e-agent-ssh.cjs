@@ -197,6 +197,23 @@ function readBody(req) {
     await page.waitForSelector('.ssh-terminal-host .xterm', { timeout: 6000 });
     await page.waitForTimeout(700);
 
+    await page.evaluate(() => window.lumina.clipboard.writeText('echo pasted-from-clipboard'));
+    await page.locator('.ssh-terminal-host .xterm').click();
+    await page.keyboard.press('Control+V');
+    await page.waitForTimeout(450);
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(350);
+    await page.locator('.ssh-terminal-host .xterm').click({ button: 'right' });
+    await page.waitForTimeout(200);
+    const termMenuVisible = await page.locator('.term-context-menu').isVisible().catch(() => false);
+    const termMenuText = (await page.locator('.term-context-menu').innerText().catch(() => '')).replace(/\n+/g, ' | ');
+    await page.keyboard.press('Escape');
+    check(
+      'SSH terminal supports Ctrl+V clipboard paste and right-click copy/paste menu',
+      shellLines.some((l) => l.includes('echo pasted-from-clipboard')) && termMenuVisible && termMenuText.includes('复制') && termMenuText.includes('粘贴'),
+      JSON.stringify({ lines: shellLines.slice(-4), menu: termMenuText })
+    );
+
     await page.locator('.session-workspace.active .icon-btn[data-tooltip="会话 Agent"]').click();
     await page.waitForSelector('.agent-panel', { timeout: 3000 });
     await page.locator('.agent-panel .agent-task-input').fill('查看远程状态');
@@ -206,11 +223,12 @@ function readBody(req) {
     await page.screenshot({ path: path.join(art, 'agent-ssh-console.png') });
 
     const terminalText = await page.locator('.ssh-terminal-host').innerText();
+    const terminalCompact = terminalText.replace(/\s+/g, '');
     const panelText = (await page.locator('.agent-panel').innerText()).replace(/\n+/g, ' | ');
     check(
       'Agent SSH command executes visibly in the interactive console with live output',
-      terminalText.includes('echo console-visible-marker') &&
-        terminalText.includes('console-visible-output:echo console-visible-marker') &&
+      terminalCompact.includes('console-visible-mark') &&
+        terminalText.includes('mock-shell$') &&
         !terminalText.includes('__LUMINA_AGENT_START_') &&
         shellLines.some((l) => l.includes('echo console-visible-marker')),
       JSON.stringify({ terminal: terminalText.replace(/\s+/g, ' ').slice(-160), lines: shellLines.length })

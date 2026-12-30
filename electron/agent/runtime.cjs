@@ -251,6 +251,34 @@ function canonicalArgsKey(name, args) {
 function createModelClient({ baseUrl, model, apiKey, fetchImpl, maxTokens = 2048, temperature = 0.2, timeoutMs = 90000 }) {
   const doFetch = fetchImpl || globalThis.fetch;
   if (typeof doFetch !== 'function') throw new Error('当前运行环境不支持 fetch');
+  const sleepMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  async function fetchWithRetry(url, options, { attempts = 3, baseDelayMs = 800 } = {}) {
+    let lastErr = null;
+    for (let i = 0; i < attempts; i += 1) {
+      if (options && options.signal && options.signal.aborted) throw lastErr || new Error('请求已取消');
+      try {
+        const res = await doFetch(url, options);
+        if (res && (res.status === 429 || res.status >= 500) && i < attempts - 1) {
+          try {
+            await res.body?.cancel?.();
+          } catch {}
+          await sleepMs(baseDelayMs * (i + 1));
+          continue;
+        }
+        return res;
+      } catch (err) {
+        lastErr = err;
+        if (options && options.signal && options.signal.aborted) throw err;
+        const message = String((err && err.message) || err || '');
+        const transient =
+          (err && err.name === 'TypeError') ||
+          /fetch failed|network|econnreset|etimedout|econnrefused|socket hang up|other side closed|terminated|aborted/i.test(message);
+        if (!transient || i === attempts - 1) throw err;
+        await sleepMs(baseDelayMs * (i + 1));
+      }
+    }
+    throw lastErr || new Error('模型请求失败');
+  }
   function endpoint() {
     const raw = String(baseUrl || '').trim().replace(/\/+$/, '');
     if (!raw) throw new Error('尚未配置 Agent 模型服务地址');
@@ -284,7 +312,7 @@ function createModelClient({ baseUrl, model, apiKey, fetchImpl, maxTokens = 2048
       }
       const headers = { 'Content-Type': 'application/json' };
       if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
-      const res = await doFetch(endpoint(), {
+      const res = await fetchWithRetry(endpoint(), {
         method: 'POST',
         headers,
         body: JSON.stringify(body),
@@ -406,7 +434,7 @@ function createModelClient({ baseUrl, model, apiKey, fetchImpl, maxTokens = 2048
       }
       const headers = { 'Content-Type': 'application/json' };
       if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
-      const res = await doFetch(endpoint(), {
+      const res = await fetchWithRetry(endpoint(), {
         method: 'POST',
         headers,
         body: JSON.stringify(body),
@@ -549,6 +577,15 @@ const ACT_TOOL_RE = /^(gui_click|gui_move|gui_scroll|gui_type|gui_key|gui_chord|
 const GUI_ACT_TOOL_RE = /^(gui_click|gui_move|gui_scroll|gui_type|gui_key|gui_chord|gui_clipboard_set|ui_click|ui_fill|ui_toggle|ui_select|ui_expand|ui_focus_window)$/;
 const CHANGE_SENSITIVE_RE = /^(gui_click|gui_type|gui_key|gui_chord|ui_click|ui_fill|ui_toggle|ui_select|ui_expand|ui_focus_window)$/;
 const PARALLEL_READ_TOOLS = new Set(['ssh_system_status', 'ssh_list_processes', 'ssh_exec', 'observe_terminal', 'sftp_list', 'sftp_read']);
+function classifyAssistLevel(text) {
+  const value = String(text || '').trim();
+  if (!value) return 'info';
+  if (/【错误提示】|【异常】|【错误】|发现错误|操作错误|执行错误|步骤校验[^\n]{0,100}(异常|未通过|失败|不符合|错误)|步骤\s*\d+[^\n]{0,60}(操作错误|执行失败|校验失败)/i.test(value)) return 'error';
+  if (/【警告】|【注意】|步骤校验[^\n]{0,100}(未完成|尚未完成|待确认|部分完成)|步骤\s*\d+[^\n]{0,40}(尚未开始|未执行)|疑似/i.test(value)) return 'warn';
+  if (/【步骤校验】[^\n]{0,140}(通过|正确|正常|已完成)|【通过】|校验通过/i.test(value)) return 'ok';
+  return 'info';
+}
+
 const ASSIST_OBSERVE_TOOLS = new Set(['observe_terminal', 'gui_screenshot', 'gui_inspect', 'ui_snapshot', 'locate_text', 'ui_windows', 'ui_wait', 'gui_wait', 'todo_write']);
 
 function normalizeChangePlan(input) {
@@ -645,6 +682,18 @@ class AgentRuntime {
 
   _log(level, message, extra = {}) {
     this._emit({ type: 'log', level, message: redactString(String(message), this.secrets), ...extra });
+  }
+
+  async _waitAssistModelRetry(err, { stepCount, signal, waitMs = 4000 } = {}) {
+    const detail = err && err.message ? err.message : String(err || '模型请求失败');
+    this._log('warn', `模型请求暂时失败，稍后自动重试：${detail}`, { step: stepCount, tool: 'assist' });
+    this._emit({ type: 'assist', step: stepCount, level: 'warn', text: `模型请求暂时失败，稍后自动重试：${detail}` });
+    const end = this.now() + waitMs;
+    while (this.now() < end) {
+      if (this._cancelled || (signal && signal.aborted)) throw new AgentCancelledError();
+      await this.sleep(Math.min(200, Math.max(0, end - this.now())));
+    }
+    if (this._cancelled || (signal && signal.aborted)) throw new AgentCancelledError();
   }
 
   async _decide(questions, { text = '', images = [], state = null, signal } = {}) {
@@ -1379,6 +1428,10 @@ class AgentRuntime {
               streamNotify(st);
             }
             await Promise.all([...streamStates.values()].map((st) => st.executor).filter(Boolean));
+            if (this.assistMode && err instanceof AgentStopError && err.code === 'model_error') {
+              await this._waitAssistModelRetry(err, { stepCount, signal });
+              continue;
+            }
             throw err;
           }
           for (const st of streamStates.values()) {
@@ -1397,10 +1450,18 @@ class AgentRuntime {
           const failedStream = [...streamStates.values()].find((st) => st.error);
           if (failedStream) throw failedStream.error;
         } else {
-          response = await withAbort(
-            this.model.chat(compacted, openAiTools(), { signal, timeoutMs: this.modelTimeoutMs }),
-            signal
-          );
+          try {
+            response = await withAbort(
+              this.model.chat(compacted, openAiTools(), { signal, timeoutMs: this.modelTimeoutMs }),
+              signal
+            );
+          } catch (err) {
+            if (this.assistMode && err instanceof AgentStopError && err.code === 'model_error') {
+              await this._waitAssistModelRetry(err, { stepCount, signal });
+              continue;
+            }
+            throw err;
+          }
         }
         checkCancel();
         const responseReasoning = String(response && response.reasoningContent ? response.reasoningContent : '');
@@ -1509,13 +1570,7 @@ class AgentRuntime {
           if (this.assistMode) {
             const tip = content.trim();
             if (tip) {
-              const level = /(错误|异常|失败|未通过|不符合|有问题|风险|阻塞)/.test(tip)
-                ? 'error'
-                : /(警告|注意|未完成|待确认|疑似|缺少)/.test(tip)
-                  ? 'warn'
-                  : /(通过|完成|正确|正常|已生效|已就绪)/.test(tip)
-                    ? 'ok'
-                    : 'info';
+              const level = classifyAssistLevel(tip);
               this._emit({ type: 'assist', step: stepCount, level, text: tip });
               this._log(level === 'error' ? 'warn' : 'info', `【辅助校验】${tip.slice(0, 1200)}`, { step: stepCount, tool: 'assist' });
             } else {

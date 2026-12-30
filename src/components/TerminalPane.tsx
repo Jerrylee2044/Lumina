@@ -149,6 +149,10 @@ export function TerminalPane({
     }
   }, []);
 
+  const copySelectionRef = useRef<() => void>(() => {});
+  const pasteClipboardRef = useRef<() => void>(() => {});
+  const [termMenu, setTermMenu] = useState<{ x: number; y: number } | null>(null);
+
   const scheduleFit = useCallback(() => {
     if (resizeTimerRef.current) window.clearTimeout(resizeTimerRef.current);
     resizeTimerRef.current = window.setTimeout(() => {
@@ -240,6 +244,48 @@ export function TerminalPane({
     fitRef.current = fit;
     searchRef.current = search;
 
+    term.attachCustomKeyEventHandler((event) => {
+      if (event.type !== 'keydown') return true;
+      const key = event.key.toLowerCase();
+      const ctrl = event.ctrlKey || event.metaKey;
+      if (ctrl && event.shiftKey && key === 'c') {
+        event.preventDefault();
+        copySelectionRef.current();
+        return false;
+      }
+      if (ctrl && event.shiftKey && key === 'v') {
+        event.preventDefault();
+        pasteClipboardRef.current();
+        return false;
+      }
+      if (event.shiftKey && event.key === 'Insert') {
+        event.preventDefault();
+        copySelectionRef.current();
+        return false;
+      }
+      if (ctrl && event.key === 'Insert') {
+        event.preventDefault();
+        pasteClipboardRef.current();
+        return false;
+      }
+      if (ctrl && !event.shiftKey && !event.altKey && key === 'c' && term.hasSelection()) {
+        event.preventDefault();
+        copySelectionRef.current();
+        return false;
+      }
+      if (ctrl && !event.shiftKey && !event.altKey && key === 'v') {
+        event.preventDefault();
+        pasteClipboardRef.current();
+        return false;
+      }
+      return true;
+    });
+    const onContextMenu = (event: MouseEvent) => {
+      event.preventDefault();
+      setTermMenu({ x: event.clientX, y: event.clientY });
+    };
+    host.addEventListener('contextmenu', onContextMenu);
+
     const dataDisposable = term.onData((data) => {
       if (viewOnlyRef.current) return;
       const id = termIdRef.current;
@@ -284,6 +330,7 @@ export function TerminalPane({
       resizeObserver.disconnect();
       window.removeEventListener('resize', onWindowResize);
       host.removeEventListener('mousedown', focusOnClick);
+      host.removeEventListener('contextmenu', onContextMenu);
       dataDisposable.dispose();
       resizeDisposable.dispose();
       offData();
@@ -385,6 +432,23 @@ export function TerminalPane({
     }
   }, [onNotify]);
 
+  copySelectionRef.current = copySelection;
+  pasteClipboardRef.current = pasteClipboard;
+
+  useEffect(() => {
+    if (!termMenu) return;
+    const close = () => setTermMenu(null);
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') close();
+    };
+    window.addEventListener('mousedown', close);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', close);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [termMenu]);
+
   const exportBuffer = useCallback(async () => {
     const text = terminalText();
     if (!text) {
@@ -436,10 +500,10 @@ export function TerminalPane({
           >
             <Search size={14} />
           </button>
-          <button type="button" className="term-tool-btn" onClick={copySelection} data-tooltip="复制选中文本">
+          <button type="button" className="term-tool-btn" onClick={copySelection} data-tooltip="复制选中文本 (Ctrl+Shift+C / Ctrl+C)">
             <Copy size={14} />
           </button>
-          <button type="button" className="term-tool-btn" onClick={pasteClipboard} data-tooltip="粘贴剪贴板内容">
+          <button type="button" className="term-tool-btn" onClick={pasteClipboard} data-tooltip="粘贴剪贴板内容 (Ctrl+Shift+V / Ctrl+V)">
             <ClipboardPaste size={14} />
           </button>
           <button
@@ -502,6 +566,62 @@ export function TerminalPane({
           </button>
         </div>
       </div>
+
+      {termMenu && (
+        <div
+          className="term-context-menu"
+          style={{ left: termMenu.x, top: termMenu.y }}
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            onClick={() => {
+              setTermMenu(null);
+              copySelection();
+            }}
+          >
+            <Copy size={13} /> 复制选中 <span className="term-menu-hint">Ctrl+C</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setTermMenu(null);
+              pasteClipboard();
+            }}
+          >
+            <ClipboardPaste size={13} /> 粘贴 <span className="term-menu-hint">Ctrl+V</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setTermMenu(null);
+              termRef.current?.selectAll();
+              termRef.current?.focus();
+            }}
+          >
+            全选
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setTermMenu(null);
+              setSearchOpen(true);
+            }}
+          >
+            搜索
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setTermMenu(null);
+              termRef.current?.clear();
+              termRef.current?.focus();
+            }}
+          >
+            清屏
+          </button>
+        </div>
+      )}
 
       {searchOpen && (
         <div className="ssh-terminal-search">
