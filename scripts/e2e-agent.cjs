@@ -358,6 +358,29 @@ function readBody(req) {
     );
     fs.rmSync(exportPath, { force: true });
 
+    /* ---------------- Execution log context menu copy ---------------- */
+    const firstLogRow = page.locator('.agent-panel .agent-logs .agent-log').first();
+    await firstLogRow.click({ button: 'right' });
+    await page.waitForSelector('.agent-log-context-menu', { timeout: 3000 });
+    const logMenuText = (await page.locator('.agent-log-context-menu').innerText()).replace(/\n+/g, ' | ');
+    await page.locator('.agent-log-context-menu button', { hasText: '复制当前' }).click();
+    const copiedCurrentLog = await page.evaluate(() => window.lumina.clipboard.readText());
+    await firstLogRow.click({ button: 'right' });
+    await page.waitForSelector('.agent-log-context-menu', { timeout: 3000 });
+    await page.locator('.agent-log-context-menu button', { hasText: '全部复制' }).click();
+    const copiedAllLogs = await page.evaluate(() => window.lumina.clipboard.readText());
+    check(
+      'execution log rows support right-click copy current line and copy all logs',
+      logMenuText.includes('复制当前') &&
+        logMenuText.includes('全部复制') &&
+        copiedCurrentLog.includes('Agent 已启动') &&
+        !copiedCurrentLog.includes('\n') &&
+        copiedAllLogs.split('\n').length >= 3 &&
+        copiedAllLogs.includes('Agent 已启动') &&
+        copiedAllLogs.includes('模型正在分析'),
+      JSON.stringify({ menu: logMenuText, current: copiedCurrentLog.slice(0, 100), allLines: copiedAllLogs.split('\n').length })
+    );
+
     check(
       'mock OpenAI endpoint received tool definitions, screenshots as image context and auth header',
       requests.length >= 3 &&

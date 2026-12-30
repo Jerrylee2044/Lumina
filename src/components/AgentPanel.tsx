@@ -5,6 +5,7 @@ import {
   Check,
   CircleDot,
   Clock,
+  Copy,
   Download,
   Eye,
   FileUp,
@@ -201,13 +202,74 @@ function AssistFeed({ items }: { items: AgentAssistItem[] }) {
   );
 }
 
-function AgentLogList({ logs, boxRef }: { logs: AgentLogView[]; boxRef?: { current: HTMLDivElement | null } }) {
+function formatAgentLogLine(item: AgentLogView) {
+  const level = String(item.level || 'info');
+  const time = new Date(item.at).toLocaleTimeString('zh-CN', { hour12: false });
+  return `${time} [${LOG_LEVEL_LABEL[level] || level}] ${item.message}`;
+}
+
+function AgentLogList({
+  logs,
+  boxRef,
+  onNotify,
+}: {
+  logs: AgentLogView[];
+  boxRef?: { current: HTMLDivElement | null };
+  onNotify?: (message: string, kind?: 'info' | 'success' | 'error', duration?: number) => void;
+}) {
+  const [menu, setMenu] = useState<{ x: number; y: number; item: AgentLogView | null } | null>(null);
+
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') close();
+    };
+    window.addEventListener('mousedown', close);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('blur', close);
+    return () => {
+      window.removeEventListener('mousedown', close);
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('blur', close);
+    };
+  }, [menu]);
+
+  useEffect(() => {
+    setMenu(null);
+  }, [logs.length]);
+
+  const copyLogText = (text: string, successMessage: string) => {
+    window.lumina.clipboard
+      .writeText(text)
+      .then(() => onNotify?.(successMessage, 'success', 1600))
+      .catch(() => onNotify?.('复制日志失败', 'error'));
+  };
+
+  const menuLeft = menu ? Math.max(8, Math.min(menu.x, window.innerWidth - 170)) : 0;
+  const menuTop = menu ? Math.max(8, Math.min(menu.y, window.innerHeight - 96)) : 0;
+
   return (
-    <div className="agent-logs" ref={boxRef}>
+    <div
+      className="agent-logs"
+      ref={boxRef}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        setMenu({ x: event.clientX, y: event.clientY, item: null });
+      }}
+    >
       {logs.map((item) => {
         const level = String(item.level || 'info');
         return (
-          <div key={item.id} className={`agent-log log-${level}`}>
+          <div
+            key={item.id}
+            className={`agent-log log-${level}`}
+            onContextMenu={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              setMenu({ x: event.clientX, y: event.clientY, item });
+            }}
+          >
             <span className="agent-log-marker" aria-hidden="true" />
             <span className="agent-log-time">{new Date(item.at).toLocaleTimeString('zh-CN', { hour12: false })}</span>
             <span className="agent-log-level">{LOG_LEVEL_LABEL[level] || level}</span>
@@ -215,11 +277,48 @@ function AgentLogList({ logs, boxRef }: { logs: AgentLogView[]; boxRef?: { curre
           </div>
         );
       })}
+      {menu && (
+        <div
+          className="agent-log-context-menu"
+          style={{ left: menuLeft, top: menuTop }}
+          onMouseDown={(event) => event.stopPropagation()}
+          onContextMenu={(event) => event.preventDefault()}
+        >
+          {menu.item && (
+            <button
+              type="button"
+              onClick={() => {
+                const item = menu.item;
+                setMenu(null);
+                if (item) copyLogText(formatAgentLogLine(item), '已复制当前日志');
+              }}
+            >
+              <Copy size={13} /> 复制当前
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={logs.length === 0}
+            onClick={() => {
+              setMenu(null);
+              copyLogText(logs.map(formatAgentLogLine).join('\n'), `已复制全部日志（${logs.length} 条）`);
+            }}
+          >
+            <Copy size={13} /> 全部复制
+          </button>
+        </div>
+      )}
     </div>
   );
 }
 
-function AgentTurnHistoryView({ turn }: { turn: AgentTurnSnapshot }) {
+function AgentTurnHistoryView({
+  turn,
+  onNotify,
+}: {
+  turn: AgentTurnSnapshot;
+  onNotify?: (message: string, kind?: 'info' | 'success' | 'error', duration?: number) => void;
+}) {
   const statusLabel = STATUS_LABEL[turn.status] || turn.status;
   return (
     <div className="agent-turn agent-turn-history">
@@ -285,7 +384,7 @@ function AgentTurnHistoryView({ turn }: { turn: AgentTurnSnapshot }) {
           {turn.logs.length > 0 && (
             <details className="agent-logs-details">
               <summary>执行日志（{turn.logs.length}）</summary>
-              <AgentLogList logs={turn.logs} />
+              <AgentLogList logs={turn.logs} onNotify={onNotify} />
             </details>
           )}
           {turn.error ? (
@@ -1158,7 +1257,7 @@ export function AgentPanel({
         )}
 
         {turns.map((turn) => (
-          <AgentTurnHistoryView key={turn.id} turn={turn} />
+          <AgentTurnHistoryView key={turn.id} turn={turn} onNotify={onNotify} />
         ))}
 
         {(task || lastTask) && (
@@ -1249,7 +1348,7 @@ export function AgentPanel({
               {connected ? '任务开始后，观察、动作、确认与验证记录会在这里逐条呈现。' : '等待会话连接后即可启动 Agent。'}
             </div>
           ) : (
-            <AgentLogList logs={logs} boxRef={logBoxRef} />
+            <AgentLogList logs={logs} boxRef={logBoxRef} onNotify={onNotify} />
           )}
         </section>
 
