@@ -305,6 +305,7 @@ export function AgentPanel({
   const [assistMode, setAssistMode] = useState(false);
   const [turnAssistMode, setTurnAssistMode] = useState(false);
   const [assists, setAssists] = useState<AgentAssistItem[]>([]);
+  const [assistHistoryOpen, setAssistHistoryOpen] = useState(false);
   const thinkingStepRef = useRef<number>(-1);
   const [status, setStatus] = useState<'idle' | 'starting' | 'running' | 'done' | 'error' | 'cancelled'>('idle');
   const [taskId, setTaskId] = useState('');
@@ -628,6 +629,7 @@ export function AgentPanel({
         setLogs([]);
         setThinking('');
         setAssists([]);
+        setAssistHistoryOpen(false);
         thinkingStepRef.current = -1;
         setTurnPlanName(planDoc ? planDoc.name : '');
         setTurnAssistMode(Boolean(assistMode && planDoc));
@@ -880,6 +882,7 @@ export function AgentPanel({
     setTurnPlanName('');
     setTurnAssistMode(false);
     setAssists([]);
+    setAssistHistoryOpen(false);
     setAssistMode(false);
     thinkingStepRef.current = -1;
     setResult('');
@@ -907,6 +910,7 @@ export function AgentPanel({
   }, [confirmReq]);
 
   const modeConfigured = Boolean(settings.agentBaseUrl && settings.agentModel);
+  const latestAssist = assists.length ? assists[assists.length - 1] : null;
 
   const suggestions = session.protocol === 'ssh'
     ? ['查看当前资源占用并说明原因', '列出当前目录结构与最近修改的文件', '检查关键服务运行状态']
@@ -1050,8 +1054,6 @@ export function AgentPanel({
           </div>
         )}
 
-        {assists.length > 0 && <AssistFeed items={assists} />}
-
         {thinking && (
           <details className="agent-thinking" open={running || status === 'error'}>
             <summary>思考过程</summary>
@@ -1164,6 +1166,56 @@ export function AgentPanel({
           </section>
         )}
       </div>
+
+      {turnAssistMode && (assists.length > 0 || running) && (
+        <section className={`agent-assist-dock level-${latestAssist ? latestAssist.level : 'info'}`}>
+          <div className="agent-assist-dock-head">
+            <div className="agent-assist-dock-title">
+              <ShieldCheck size={13} />
+              <span>变更辅助建议</span>
+              <em>{assists.length}</em>
+            </div>
+            <div className="agent-assist-dock-actions">
+              {latestAssist && (
+                <button
+                  type="button"
+                  className="agent-assist-link"
+                  onClick={() => {
+                    window.lumina.clipboard
+                      .writeText(latestAssist.text)
+                      .then(() => onNotify('已复制辅助建议', 'success', 1600))
+                      .catch(() => onNotify('复制辅助建议失败', 'error'));
+                  }}
+                >
+                  复制
+                </button>
+              )}
+              <button
+                type="button"
+                className="agent-assist-link"
+                onClick={() => setAssistHistoryOpen(true)}
+                disabled={!assists.length}
+              >
+                全部记录（{assists.length}）
+              </button>
+            </div>
+          </div>
+          {latestAssist ? (
+            <div className={`agent-assist-latest level-${latestAssist.level}`}>
+              <div className="agent-assist-head">
+                <span className="agent-assist-badge">{ASSIST_LEVEL_LABEL[latestAssist.level] || latestAssist.level}</span>
+                {latestAssist.step ? <span className="agent-assist-step">第 {latestAssist.step} 步</span> : null}
+                <span className="agent-assist-time">
+                  {new Date(latestAssist.at).toLocaleTimeString('zh-CN', { hour12: false })}
+                </span>
+              </div>
+              <p>{latestAssist.text}</p>
+            </div>
+          ) : (
+            <div className="agent-assist-waiting">Agent 正在观察终端输出/桌面画面，等待给出第一步校验建议…</div>
+          )}
+        </section>
+      )}
 
       <form className="agent-task-form" onSubmit={handleSubmit}>
         <div className="agent-composer-box">
@@ -1361,6 +1413,29 @@ export function AgentPanel({
             <button type="button" className="btn btn-danger" onClick={handleRollbackApply} disabled={rollbackBusy}>
               {rollbackBusy ? <Loader2 size={14} className="spin" /> : <RotateCcw size={14} />}
               确认回退
+            </button>
+          </div>
+        </Modal>
+      )}
+
+      {assistHistoryOpen && (
+        <Modal onClose={() => setAssistHistoryOpen(false)} width={640} className="agent-assist-history-modal">
+          <div className="modal-head">
+            <div className="modal-head-icon">
+              <ShieldCheck size={20} />
+            </div>
+            <div className="modal-head-copy">
+              <h2>变更辅助建议记录</h2>
+              <p>共 {assists.length} 条校验与提示记录，按时间顺序排列；日志继续保留完整执行过程。</p>
+            </div>
+          </div>
+          <div className="modal-body">
+            <AssistFeed items={assists} />
+          </div>
+          <div className="modal-foot">
+            <div className="modal-foot-spacer" />
+            <button type="button" className="btn btn-primary" onClick={() => setAssistHistoryOpen(false)}>
+              关闭
             </button>
           </div>
         </Modal>

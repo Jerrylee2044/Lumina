@@ -433,16 +433,24 @@ function readBody(req) {
     await page.locator('.agent-panel .agent-assist-toggle').click();
     const assistRunLabel = (await page.locator('.agent-panel .agent-run-btn').innerText()).trim();
     await page.locator('.agent-panel .agent-run-btn').click();
-    await page.waitForSelector('.agent-panel .agent-assist-feed', { timeout: 10000 });
+    await page.waitForSelector('.agent-panel .agent-assist-dock', { timeout: 10000 });
+    await page.waitForFunction(() => document.querySelector('.agent-assist-dock .agent-assist-latest'), null, { timeout: 8000 });
     const assistText = (await page.locator('.agent-panel').innerText()).replace(/\n+/g, ' | ');
+    await page.locator('.agent-assist-dock .agent-assist-link', { hasText: '全部记录' }).click();
+    await page.waitForSelector('.agent-assist-history-modal .agent-assist-feed', { timeout: 4000 });
+    const assistHistoryText = (await page.locator('.agent-assist-history-modal').innerText()).replace(/\n+/g, ' | ');
+    await page.locator('.agent-assist-history-modal .modal-foot .btn-primary').click();
     check(
-      'assisted change mode uploads a plan, observes manually, and shows step validation guidance',
+      'assisted change mode shows pinned advice dock with full history accessible separately from refreshing logs',
       assistRunLabel.includes('开始辅助变更') &&
         assistText.includes('辅助变更') &&
-        assistText.includes('变更辅助校验') &&
+        assistText.includes('变更辅助建议') &&
+        assistText.includes('全部记录') &&
         assistText.includes('步骤校验') &&
-        assistText.includes('下一步提示'),
-      JSON.stringify({ label: assistRunLabel, sample: assistText.slice(-260) })
+        assistText.includes('下一步提示') &&
+        assistHistoryText.includes('变更辅助建议记录') &&
+        assistHistoryText.includes('步骤校验'),
+      JSON.stringify({ label: assistRunLabel, sample: assistText.slice(-260), history: assistHistoryText.slice(0, 160) })
     );
     await page.locator('.agent-panel .agent-stop-btn').click();
     await page.waitForFunction(() => !document.querySelector('.agent-panel .agent-stop-btn'), null, { timeout: 6000 }).catch(() => {});
