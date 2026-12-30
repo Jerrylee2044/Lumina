@@ -160,6 +160,19 @@ function isAssistNoiseWhileLocked(item: AgentAssistItem) {
   return Boolean(item.advice && item.advice.kind === 'observe' && !item.advice.stepLabel);
 }
 
+function assistStepNumber(item: AgentAssistItem) {
+  const source = `${item.advice?.stepLabel || ''} ${item.advice?.detail || ''} ${item.advice?.next || ''} ${item.text || ''}`;
+  const match = source.match(/第\s*(\d+)\s*步/);
+  return match ? Number(match[1]) : 0;
+}
+
+function shouldAdvanceLockedAssist(locked: AgentAssistItem, next: AgentAssistItem) {
+  if (next.level === 'ok' || next.advice?.verdict === '通过') return true;
+  const lockedStep = assistStepNumber(locked);
+  const nextStep = assistStepNumber(next);
+  return Boolean(nextStep && nextStep > Math.max(lockedStep, 1));
+}
+
 function AssistFeed({ items }: { items: AgentAssistItem[] }) {
   if (!items.length) return null;
   return (
@@ -384,7 +397,7 @@ export function AgentPanel({
   const [lockedAssistId, setLockedAssistId] = useState<string | null>(null);
   const [assistHistoryOpen, setAssistHistoryOpen] = useState(false);
   const thinkingStepRef = useRef<number>(-1);
-  const lockedAssistRef = useRef<string | null>(null);
+  const lockedAssistRef = useRef<AgentAssistItem | null>(null);
   const lastAssistSigRef = useRef('');
   const assistSeqRef = useRef(0);
   const [status, setStatus] = useState<'idle' | 'starting' | 'running' | 'done' | 'error' | 'cancelled'>('idle');
@@ -635,11 +648,24 @@ export function AgentPanel({
             };
             const signature = assistSignature(item);
             if (signature === lastAssistSigRef.current) break;
-            if (lockedAssistRef.current && isAssistNoiseWhileLocked(item)) break;
+            const locked = lockedAssistRef.current;
+            if (locked && shouldAdvanceLockedAssist(locked, item)) {
+              lastAssistSigRef.current = signature;
+              setAssists((prev) => [...prev.slice(-199), item]);
+              if (level === 'warn' || level === 'error') {
+                lockedAssistRef.current = item;
+                setLockedAssistId(item.id);
+              } else {
+                lockedAssistRef.current = null;
+                setLockedAssistId(null);
+              }
+              break;
+            }
+            if (locked && isAssistNoiseWhileLocked(item)) break;
             lastAssistSigRef.current = signature;
             setAssists((prev) => [...prev.slice(-199), item]);
-            if (!lockedAssistRef.current && (level === 'warn' || level === 'error')) {
-              lockedAssistRef.current = item.id;
+            if (!locked && (level === 'warn' || level === 'error')) {
+              lockedAssistRef.current = item;
               setLockedAssistId(item.id);
             }
           }

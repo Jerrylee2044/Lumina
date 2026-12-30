@@ -1117,6 +1117,7 @@ async function main() {
       ].join('\n'));
       const err = normalizeAssistAdvice('【错误提示】步骤 4 配置文件端口与方案不一致，请修正 LISTEN_PORT=18080。');
       const stepAdvice = normalizeAssistAdvice('【步骤校验】第 1 步：尚未完成，未检测到目录创建；【下一步提示】请手动执行步骤 1。');
+      const waitAdvice = normalizeAssistAdvice('【观察】正在等待第 2 步操作…');
       check(
         'assist advice normalization strips markdown noise and splits verdict/detail/next/command into concise structured fields',
         messy && messy.level === 'ok' && messy.advice.verdict === '通过' && messy.advice.stepLabel === '第 3 步' &&
@@ -1127,8 +1128,10 @@ async function main() {
           messy.text.split('\n').length <= 3 &&
           err && err.level === 'error' && err.advice.kind === 'error' && String(err.advice.next).includes('LISTEN_PORT=18080') &&
           stepAdvice && stepAdvice.level === 'warn' && stepAdvice.advice.detail === '未检测到目录创建' &&
-          !stepAdvice.advice.detail.includes('未完成'),
-        JSON.stringify({ messy, err, stepAdvice })
+          !stepAdvice.advice.detail.includes('未完成') &&
+          waitAdvice && waitAdvice.advice.kind === 'observe' && waitAdvice.advice.stepLabel === '第 2 步' &&
+          waitAdvice.text.startsWith('【观察】'),
+        JSON.stringify({ messy, err, stepAdvice, waitAdvice })
       );
     }
 

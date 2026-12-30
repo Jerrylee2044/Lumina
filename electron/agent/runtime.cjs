@@ -762,16 +762,21 @@ function normalizeAssistAdvice(raw, { step } = {}) {
     detail = detail || trimAssistLine(segments.plain, 120);
   }
   if (!detail && !next && note) detail = note;
+  if (!stepLabel && note) {
+    const waitMatch = note.match(/等待\s*第\s*(\d+)\s*步|第\s*(\d+)\s*步\s*(?:操作|执行)/);
+    if (waitMatch) stepLabel = `第 ${waitMatch[1] || waitMatch[2]} 步`;
+  }
 
+  const hasStepVerdict = Boolean(segments.verdict) || Boolean(segments.error) || verdict === '通过' || verdict === '未完成';
   const isError = Boolean(segments.error) || verdict === '异常';
   if (isError) verdict = '异常';
-  else if (!verdict && (stepLabel || detail)) verdict = stepLabel ? '提示' : '';
+  else if (!verdict && (hasStepVerdict || stepLabel || detail)) verdict = hasStepVerdict || stepLabel ? '提示' : '';
 
   const lines = [];
   if (isError) {
     lines.push(`【错误提示】${[stepLabel, '异常'].filter(Boolean).join(' ')}${detail ? ` — ${detail}` : ''}`);
     if (next) lines.push(`【修复建议】${next}`);
-  } else if (stepLabel || verdict === '通过' || verdict === '未完成') {
+  } else if (hasStepVerdict) {
     lines.push(`【步骤校验】${[stepLabel, verdict].filter(Boolean).join(' ')}${detail ? ` — ${detail}` : ''}`);
     if (next) lines.push(`【下一步提示】${next}`);
   } else {
@@ -785,7 +790,7 @@ function normalizeAssistAdvice(raw, { step } = {}) {
     level,
     text,
     advice: {
-      kind: isError ? 'error' : stepLabel || verdict ? 'step' : 'observe',
+      kind: isError ? 'error' : hasStepVerdict ? 'step' : 'observe',
       verdict: verdict || (isError ? '异常' : '提示'),
       stepLabel,
       detail,

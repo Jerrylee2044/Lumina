@@ -92,7 +92,7 @@ function readBody(req) {
             '检查命令：ls -ld /tmp/lumina-assist-demo',
           ].join('\n'),
         });
-      } else {
+      } else if (assistMockCount === 2) {
         send({
           role: 'assistant',
           content: [
@@ -101,6 +101,8 @@ function readBody(req) {
             '【建议命令】ls -ld /tmp',
           ].join('\n'),
         });
+      } else {
+        send({ role: 'assistant', content: '【观察】正在等待第 2 步操作…' });
       }
       return;
     }
@@ -464,15 +466,14 @@ function readBody(req) {
     await page.waitForSelector('.agent-assist-history-modal .agent-assist-feed', { timeout: 4000 });
     const assistHistoryText = (await page.locator('.agent-assist-history-modal').innerText()).replace(/\n+/g, ' | ');
     await page.locator('.agent-assist-history-modal .modal-foot .btn-primary').click();
-    await page.locator('.agent-assist-dock .agent-assist-new-btn').click();
     await page.waitForFunction(
-      () => (document.querySelector('.agent-assist-dock .agent-assist-latest')?.textContent || '').includes('检测到目录权限不足'),
+      () => (document.querySelector('.agent-assist-dock .agent-assist-latest')?.textContent || '').includes('正在等待第 2 步操作'),
       null,
-      { timeout: 4000 }
+      { timeout: 9000 }
     );
-    const unlockedDockText = (await page.locator('.agent-assist-dock').innerText()).replace(/\n+/g, ' | ');
+    const advancedDockText = (await page.locator('.agent-assist-dock').innerText()).replace(/\n+/g, ' | ');
     check(
-      'assisted change mode shows structured advice, locks abnormal advice against polling refresh, and queues new advice for review',
+      'assisted change mode locks abnormal advice against polling refresh, queues same-step advice, and auto-advances when the plan moves to the next step',
       assistRunLabel.includes('开始辅助变更') &&
         assistText.includes('辅助变更') &&
         assistText.includes('变更辅助建议') &&
@@ -492,9 +493,11 @@ function readBody(req) {
         assistHistoryText.includes('变更辅助建议记录') &&
         assistHistoryText.includes('未完成') &&
         assistHistoryText.includes('检测到目录权限不足') &&
-        unlockedDockText.includes('检测到目录权限不足') &&
-        !unlockedDockText.includes('已暂停刷新'),
-      JSON.stringify({ label: assistRunLabel, locked: lockedDockText.slice(0, 300), unlocked: unlockedDockText.slice(0, 220), history: assistHistoryText.slice(0, 220) })
+        advancedDockText.includes('正在等待第 2 步操作') &&
+        advancedDockText.includes('第 2 步') &&
+        !advancedDockText.includes('已暂停刷新') &&
+        !advancedDockText.includes('查看新建议'),
+      JSON.stringify({ label: assistRunLabel, locked: lockedDockText.slice(0, 300), advanced: advancedDockText.slice(0, 240), history: assistHistoryText.slice(0, 220) })
     );
     await page.locator('.agent-panel .agent-stop-btn').click();
     await page.waitForFunction(() => !document.querySelector('.agent-panel .agent-stop-btn'), null, { timeout: 6000 }).catch(() => {});
