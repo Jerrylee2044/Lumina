@@ -1,8 +1,8 @@
-# Lumina VNC 开发文档
+# Lumina 开发文档
 
 本文档面向参与 Lumina 开发与维护的工程师，覆盖环境准备、架构与模块地图、Agent 运行时约定、安全规则、测试体系、打包发布流程和常见调试方法。面向用户的安装与使用说明见根目录 [README.md](../README.md)，版本演进与问题排查记录见 [DEVELOPMENT_LOG.md](DEVELOPMENT_LOG.md)。
 
-> 当前版本：v1.14.0（2026-12-30）。项目开发目录：`/home/jerrylee/Project/Lumina`（Git 仓库）。
+> 当前版本：v1.15.0（2026-12-30）。项目开发目录：`/home/jerrylee/Project/Lumina`（Git 仓库）。
 
 ## 1. 快速开始
 
@@ -162,7 +162,7 @@ User → AgentPanel → window.lumina.agent.start (IPC)
 
 ## 4. 存储、设置与凭据
 
-- `electron/store.cjs` 管理：`settings.json`、`connections.json`、`history.json`、`known_hosts` 等，写入数据目录（Linux 默认 `~/.config/lumina-vnc`，Windows 为应用数据目录）。
+- `electron/store.cjs` 管理：`settings.json`、`connections.json`、`history.json`、`known_hosts` 等，写入数据目录（Linux 默认 `~/.config/lumina`，Windows 为应用数据目录）。
 - 凭据（VNC 密码、SSH 密码/口令、RDP 密码、Agent API Key）通过 Electron `safeStorage` 加密（字段如 `agentApiKeyEnc`），`getSettings()` 只返回 `hasAgentApiKey`，导出配置不含密码。
 - `DEFAULT_SETTINGS` 中的设置键在 `saveSettings` 中按类型校验：枚举、数值区间（如 `agentMaxSteps: [1, 2000]`）、布尔、字符串长度；新增设置需同时更新 `DEFAULT_SETTINGS`、`getAgentConfig`（若 Agent 使用）、`src/types.ts` 的 `Settings` 与默认值、`SettingsModal` UI，并补充持久化测试。
 - 安全设置迁移：历史遗留值（如旧默认步数/超时）在 `Store` 读取时做兼容迁移，避免直接改坏旧用户配置。
@@ -263,12 +263,12 @@ User → AgentPanel → window.lumina.agent.start (IPC)
 npm run build                 # tsc --noEmit + vite build
 
 # 生成 Debian 安装包
-npm run dist:deb              # 产物：release/Lumina-VNC-<version>-amd64.deb
-./scripts/install-local.sh    # 安装到 ~/.local/opt/lumina-vnc-<version> 与 ~/.local/bin/lumina-vnc
+npm run dist:deb              # 产物：release/Lumina-<version>-amd64.deb
+./scripts/install-local.sh    # 安装到 ~/.local/opt/lumina 与 ~/.local/bin/lumina
 DISPLAY=:0 node scripts/e2e-packaged.cjs   # 已安装包冒烟（3 项）
 
 # 生成 Windows x64 NSIS 安装包（Linux 交叉构建）
-npm run dist:win              # 产物：release/Lumina-VNC-Setup-<version>-x64.exe
+npm run dist:win              # 产物：release/Lumina-Setup-<version>-x64.exe
 ```
 
 - 构建 Windows 时脚本会运行 `scripts/patch-builder-win.cjs`，确保内置 `vendor/agent-rdp/bin/agent-rdp.exe` 与资源正确打包。
@@ -290,8 +290,8 @@ npm run dist:win              # 产物：release/Lumina-VNC-Setup-<version>-x64.
 3. 验证：`npx tsc --noEmit`、`npm run build`、`DISPLAY=:0 npm test` 全绿；构建 deb 后 `install-local.sh` + `e2e-packaged`；构建 exe 并确认 `release/win-unpacked/resources/agent-rdp/bin/agent-rdp.exe` 存在。
 4. 敏感信息扫描（排除目录 `node_modules/.git/release/dist/vendor`）确认无真实凭据、主机、Token；清理临时产物。
 5. Git 提交（Conventional Commits，发布提交包含 `release vX.Y.Z`）→ 打 tag `vX.Y.Z` → 推送 `main` 与 tag。
-6. 创建 GitHub Release（`gh release create vX.Y.Z --title "Lumina VNC vX.Y.Z" --notes-file ... --verify-tag`），上传 `.deb` 与 `-Setup-...-x64.exe`，验证资产大小与 Release 页面。
-7. 本机安装新版本并启动；确认无残留旧版本进程（`pkill -f ~/.local/opt/lumina-vnc/lumina-vnc`、`pkill -x guacd`、`pkill -x agent-rdp`）。
+6. 创建 GitHub Release（`gh release create vX.Y.Z --title "Lumina vX.Y.Z" --notes-file ... --verify-tag`），上传 `.deb` 与 `-Setup-...-x64.exe`，验证资产大小与 Release 页面。
+7. 本机安装新版本并启动；确认无残留旧版本进程（`pkill -f ~/.local/opt/lumina/lumina`、`pkill -x guacd`、`pkill -x agent-rdp`）。
 8. 推送网络不稳定时可使用 GitHub API 兜底创建/更新提交与 tag，但确保远端 `main` 与本地提交树一致。
 
 ## 8. 调试与常见问题

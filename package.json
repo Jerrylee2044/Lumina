@@ -1,7 +1,7 @@
 {
-  "name": "lumina-vnc",
-  "productName": "Lumina VNC",
-  "version": "1.14.0",
+  "name": "lumina",
+  "productName": "Lumina",
+  "version": "1.15.0",
   "description": "Lumina — 一体化远程连接、终端与 AI 会话 Agent（VNC / RDP / SSH / SFTP）",
   "main": "electron/main.cjs",
   "author": "Lumina",
@@ -64,9 +64,9 @@
     "vite": "^7.1.4"
   },
   "build": {
-    "appId": "com.lumina.vnc",
-    "productName": "Lumina VNC",
-    "copyright": "Copyright © 2026 Lumina VNC",
+    "appId": "com.lumina.app",
+    "productName": "Lumina",
+    "copyright": "Copyright © 2026 Lumina",
     "directories": {
       "output": "release",
       "buildResources": "build"
@@ -83,7 +83,7 @@
       ],
       "category": "Network",
       "icon": "build/icon.png",
-      "executableName": "lumina-vnc",
+      "executableName": "lumina",
       "synopsis": "一体化远程连接、终端与 AI 会话 Agent（VNC / RDP / SSH / SFTP）",
       "description": "Lumina 是一款基于 Electron、React 与 noVNC 的一体化远程连接、终端与 AI 会话 Agent 工具，支持 VNC、RDP、SSH 交互式终端、SFTP 文件浏览、远程会话 Agent、跳板机、远程资源监控、多标签会话、剪贴板同步、截图与录屏。",
       "desktop": {
@@ -91,10 +91,10 @@
           "Name": "Lumina",
           "Comment": "一体化远程连接与终端工具（VNC / RDP / SSH）",
           "Categories": "Network;RemoteAccess;TerminalEmulator;",
-          "StartupWMClass": "lumina-vnc"
+          "StartupWMClass": "lumina"
         }
       },
-      "maintainer": "Lumina VNC <177781917+Jerrylee2044@users.noreply.github.com>",
+      "maintainer": "Lumina <177781917+Jerrylee2044@users.noreply.github.com>",
       "extraResources": [
         {
           "from": "vendor/guacd",
@@ -102,7 +102,7 @@
         }
       ]
     },
-    "artifactName": "Lumina-VNC-${version}-${arch}.${ext}",
+    "artifactName": "Lumina-${version}-${arch}.${ext}",
     "win": {
       "target": [
         {
@@ -128,8 +128,8 @@
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "Lumina",
-      "uninstallDisplayName": "Lumina VNC ${version}",
-      "artifactName": "Lumina-VNC-Setup-${version}-${arch}.${ext}",
+      "uninstallDisplayName": "Lumina ${version}",
+      "artifactName": "Lumina-Setup-${version}-${arch}.${ext}",
       "deleteAppDataOnUninstall": false
     },
     "toolsets": {

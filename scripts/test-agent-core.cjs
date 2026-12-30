@@ -2159,7 +2159,7 @@ async function main() {
         'local MCP server enforces bearer auth and exposes session/task/observe tools over streamable HTTP',
         unauthorized.status === 401 &&
           init.json &&
-          init.json.result.serverInfo.name === 'lumina-vnc' &&
+          init.json.result.serverInfo.name === 'lumina' &&
           ['lumina_sessions', 'lumina_run_task', 'lumina_task_status', 'lumina_stop', 'lumina_observe'].every((n) => toolNames.includes(n)) &&
           sessionsPayload.sessions && sessionsPayload.sessions[0].id === 'sess-1' &&
           startedTask && startedTask.sessionId === 'sess-1' && startedTask.task === '查看画面' &&

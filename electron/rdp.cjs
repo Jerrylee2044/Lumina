@@ -224,7 +224,7 @@ class RdpManager {
       'enable-menu-animations': 'true',
       'resize-method': 'display-update',
       timezone,
-      'client-name': 'Lumina VNC',
+      'client-name': 'Lumina',
       'disable-copy': 'false',
       'disable-paste': 'false',
       'read-only': 'false',

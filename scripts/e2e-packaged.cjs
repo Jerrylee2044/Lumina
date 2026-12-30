@@ -5,7 +5,7 @@ const os = require('os');
 const root = path.resolve(__dirname, '..');
 const pkg = require('../package.json');
 fs.mkdirSync(path.join(root, 'test-artifacts'), { recursive: true });
-const exe = path.join(os.homedir(), '.local/opt/lumina-vnc/lumina-vnc');
+const exe = path.join(os.homedir(), '.local/opt/lumina/lumina');
 const results = [];
 const check = (name, cond, extra = '') => { results.push({ name, ok: !!cond }); console.log(`${cond ? 'PASS' : 'FAIL'}  ${name}${extra ? ' — ' + extra : ''}`); };
 

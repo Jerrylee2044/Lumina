@@ -1,4 +1,4 @@
-# Lumina VNC
+# Lumina
 
 > 远程连接与终端，优雅而至。
 
@@ -7,11 +7,11 @@
 ![Electron](https://img.shields.io/badge/Electron-45-47848F?logo=electron&logoColor=white)
 ![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=white)
 ![noVNC](https://img.shields.io/badge/noVNC-1.7-6c63ff.svg)
-![Version](https://img.shields.io/badge/version-1.14.0-8b7bff.svg)
+![Version](https://img.shields.io/badge/version-1.15.0-8b7bff.svg)
 
-Lumina VNC 是一款基于 **Electron + React + noVNC + Guacamole/FreeRDP + IronRDP + xterm.js** 的现代远程连接客户端，支持 VNC、RDP（Windows 远程桌面）、SSH（交互式终端）与 SFTP，并内置 **远程会话 Agent** 自动化能力。它把命令行工具的强大能力装进一个精致、顺手的桌面应用：多标签会话、X509Plain/TLS、SSH 终端、跳板机、主机指纹校验、一键初始化远程桌面、远程资源监控、SFTP、灵活缩放与画质控制、剪贴板同步、全分辨率截图、WebM / asciicast 会话录制、命令面板、主题系统，以及可观察、可计划、可确认、可审计的远程任务自动化。
+Lumina 是一款基于 **Electron + React + noVNC + Guacamole/FreeRDP + IronRDP + xterm.js** 的现代远程连接客户端，支持 VNC、RDP（Windows 远程桌面）、SSH（交互式终端）与 SFTP，并内置 **远程会话 Agent** 自动化能力。它把命令行工具的强大能力装进一个精致、顺手的桌面应用：多标签会话、X509Plain/TLS、SSH 终端、跳板机、主机指纹校验、一键初始化远程桌面、远程资源监控、SFTP、灵活缩放与画质控制、剪贴板同步、全分辨率截图、WebM / asciicast 会话录制、命令面板、主题系统，以及可观察、可计划、可确认、可审计的远程任务自动化。
 
-![Lumina VNC 工作台](docs/screenshots/home.png)
+![Lumina 工作台](docs/screenshots/home.png)
 
 ## 目录
 
@@ -193,8 +193,8 @@ flowchart LR
 环境要求：Linux x64（开发与验证环境为 Linux Mint 22.3 X11）、Node.js 20+（开发使用 Node 24）、npm。
 
 ```bash
-git clone https://github.com/Jerrylee2044/lumina-vnc.git
-cd lumina-vnc
+git clone https://github.com/Jerrylee2044/Lumina.git
+cd Lumina
 npm install
 npm run build
 npm start
@@ -218,17 +218,17 @@ npm run dist:dir          # 生成 release/linux-unpacked
 ### 构建 Debian 安装包
 
 ```bash
-npm run dist:deb          # 生成 release/Lumina-VNC-1.14.0-amd64.deb
-sudo dpkg -i release/Lumina-VNC-1.14.0-amd64.deb
+npm run dist:deb          # 生成 release/Lumina-1.15.0-amd64.deb
+sudo dpkg -i release/Lumina-1.15.0-amd64.deb
 ```
 
 Debian/Ubuntu 系也可直接从 GitHub Releases 下载 `.deb` 安装包。
 
 安装后可直接使用：
 
-- 命令行：`lumina-vnc`（或 `lumina-vnc 192.168.1.20:5900` 直接发起连接）
-- 应用菜单 / 桌面环境：搜索 **Lumina VNC**
-- 安装位置：`~/.local/opt/lumina-vnc`，启动器：`~/.local/bin/lumina-vnc`
+- 命令行：`lumina`（或 `lumina 192.168.1.20:5900` 直接发起连接）
+- 应用菜单 / 桌面环境：搜索 **Lumina**
+- 安装位置：`~/.local/opt/lumina`，启动器：`~/.local/bin/lumina`
 
 卸载（保留用户配置）：
 
@@ -236,14 +236,14 @@ Debian/Ubuntu 系也可直接从 GitHub Releases 下载 `.deb` 安装包。
 ./scripts/uninstall-local.sh
 ```
 
-> 打包便携版 AppImage：`npm run dist`，产物位于 `release/Lumina-VNC-1.14.0-x86_64.AppImage`；Debian 安装包使用 `npm run dist:deb`（需要网络下载 electron-builder 的打包工具）。
+> 打包便携版 AppImage：`npm run dist`，产物位于 `release/Lumina-1.15.0-x86_64.AppImage`；Debian 安装包使用 `npm run dist:deb`（需要网络下载 electron-builder 的打包工具）。
 
 ### 构建 Windows 安装包
 
 在 Linux 上可直接交叉构建 Windows x64 NSIS 安装器：
 
 ```bash
-npm run dist:win          # 生成 release/Lumina-VNC-Setup-1.14.0-x64.exe
+npm run dist:win          # 生成 release/Lumina-Setup-1.15.0-x64.exe
 ```
 
 安装器支持自选安装目录、桌面快捷方式与开始菜单快捷方式，未配置代码签名证书时 Windows 可能显示 SmartScreen 提示。
@@ -469,7 +469,7 @@ Lumina 在会话工作区中内置了 **会话 Agent**，通过顶部工具栏�
 
 ### 审计与脱敏
 
-- 审计日志写入 `<数据目录>/agent-audit.jsonl`（Linux 默认 `~/.config/lumina-vnc/agent-audit.jsonl`，Windows 位于应用数据目录），记录 `task_start / tool_call / plan_mode_blocked / confirm_request / confirm_result / tool_result / context_compaction / task_end`，包含动作哈希、风险等级、确认结果与耗时。
+- 审计日志写入 `<数据目录>/agent-audit.jsonl`（Linux 默认 `~/.config/lumina/agent-audit.jsonl`，Windows 位于应用数据目录），记录 `task_start / tool_call / plan_mode_blocked / confirm_request / confirm_result / tool_result / context_compaction / task_end`，包含动作哈希、风险等级、确认结果与耗时。
 - 日志与模型上下文对密码、Token、API Key、Bearer 头、私钥块等敏感信息脱敏；连接凭据与模型密钥永不进入提示词或审计内容。
 - Agent 不提升权限、不默认安装远程代理、不把本地文件任意暴露给远程：本地上传/下载路径被限制在下载、文档、桌面与临时目录内，且禁止访问凭据目录。
 
@@ -498,7 +498,7 @@ Lumina 在会话工作区中内置了 **会话 Agent**，通过顶部工具栏�
 
 ## 数据与安全
 
-- 配置目录：`~/.config/lumina-vnc`
+- 配置目录：`~/.config/lumina`（首次启动会自动从旧数据目录 `~/.config/lumina-vnc` 复制迁移已有配置、连接与审计记录）
   - `connections.json`：连接、分组、标签、CA 路径与加密后的凭据
   - `settings.json`：主题、默认会话、重连与提醒等设置
   - `history.json`：最近会话历史（最多保留 250 条）
@@ -607,12 +607,12 @@ npm run mock-vnc -- --port 5901 --auth vnc --fail-first
 ## 开发文档与过程记录
 
 - [开发文档（docs/DEVELOPMENT.md）](docs/DEVELOPMENT.md)：环境准备、仓库结构与模块地图、架构与数据流、IPC/存储约定、Agent 开发指南、测试体系、打包发布流程、安全基线与贡献约定。
-- [开发过程记录（docs/DEVELOPMENT_LOG.md）](docs/DEVELOPMENT_LOG.md)：v1.0.x → v1.14.0 的版本里程碑、关键需求、问题根因、实现方案与验证结果，以及工程经验记录。
+- [开发过程记录（docs/DEVELOPMENT_LOG.md）](docs/DEVELOPMENT_LOG.md)：v1.0.x → v1.15.0 的版本里程碑、关键需求、问题根因、实现方案与验证结果，以及工程经验记录。
 
 ## 项目结构
 
 ```text
-lumina-vnc/
+Lumina/
 ├── electron/
 │   ├── main.cjs               # 主进程：窗口、IPC、单实例、CLI 参数、异常保护
 │   ├── preload.cjs            # contextBridge 安全 API

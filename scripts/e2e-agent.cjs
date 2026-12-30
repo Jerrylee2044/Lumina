@@ -362,6 +362,21 @@ function readBody(req) {
     const firstLogRow = page.locator('.agent-panel .agent-logs .agent-log').first();
     await firstLogRow.click({ button: 'right' });
     await page.waitForSelector('.agent-log-context-menu', { timeout: 3000 });
+    const logMenuInfo = await page.evaluate(() => {
+      const menu = document.querySelector('.agent-log-context-menu');
+      if (!menu) return null;
+      const rect = menu.getBoundingClientRect();
+      return {
+        inBody: menu.parentElement === document.body,
+        left: rect.left,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
+        viewportW: window.innerWidth,
+        viewportH: window.innerHeight,
+        text: (menu.textContent || '').trim(),
+      };
+    });
     const logMenuText = (await page.locator('.agent-log-context-menu').innerText()).replace(/\n+/g, ' | ');
     await page.locator('.agent-log-context-menu button', { hasText: '复制当前' }).click();
     const copiedCurrentLog = await page.evaluate(() => window.lumina.clipboard.readText());
@@ -371,7 +386,13 @@ function readBody(req) {
     const copiedAllLogs = await page.evaluate(() => window.lumina.clipboard.readText());
     check(
       'execution log rows support right-click copy current line and copy all logs',
-      logMenuText.includes('复制当前') &&
+      logMenuInfo &&
+        logMenuInfo.inBody &&
+        logMenuInfo.left >= 0 &&
+        logMenuInfo.top >= 0 &&
+        logMenuInfo.right <= logMenuInfo.viewportW &&
+        logMenuInfo.bottom <= logMenuInfo.viewportH &&
+        logMenuText.includes('复制当前') &&
         logMenuText.includes('全部复制') &&
         copiedCurrentLog.includes('Agent 已启动') &&
         !copiedCurrentLog.includes('\n') &&

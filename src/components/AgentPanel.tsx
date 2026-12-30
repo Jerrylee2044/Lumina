@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   Bot,
@@ -222,14 +223,19 @@ function AgentLogList({
   useEffect(() => {
     if (!menu) return;
     const close = () => setMenu(null);
+    const onMouseDown = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target && typeof target.closest === 'function' && target.closest('.agent-log-context-menu')) return;
+      close();
+    };
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') close();
     };
-    window.addEventListener('mousedown', close);
+    window.addEventListener('mousedown', onMouseDown);
     window.addEventListener('keydown', onKey);
     window.addEventListener('blur', close);
     return () => {
-      window.removeEventListener('mousedown', close);
+      window.removeEventListener('mousedown', onMouseDown);
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('blur', close);
     };
@@ -277,37 +283,39 @@ function AgentLogList({
           </div>
         );
       })}
-      {menu && (
-        <div
-          className="agent-log-context-menu"
-          style={{ left: menuLeft, top: menuTop }}
-          onMouseDown={(event) => event.stopPropagation()}
-          onContextMenu={(event) => event.preventDefault()}
-        >
-          {menu.item && (
+      {menu &&
+        createPortal(
+          <div
+            className="agent-log-context-menu"
+            style={{ left: menuLeft, top: menuTop }}
+            onMouseDown={(event) => event.stopPropagation()}
+            onContextMenu={(event) => event.preventDefault()}
+          >
+            {menu.item && (
+              <button
+                type="button"
+                onClick={() => {
+                  const item = menu.item;
+                  setMenu(null);
+                  if (item) copyLogText(formatAgentLogLine(item), '已复制当前日志');
+                }}
+              >
+                <Copy size={13} /> 复制当前
+              </button>
+            )}
             <button
               type="button"
+              disabled={logs.length === 0}
               onClick={() => {
-                const item = menu.item;
                 setMenu(null);
-                if (item) copyLogText(formatAgentLogLine(item), '已复制当前日志');
+                copyLogText(logs.map(formatAgentLogLine).join('\n'), `已复制全部日志（${logs.length} 条）`);
               }}
             >
-              <Copy size={13} /> 复制当前
+              <Copy size={13} /> 全部复制
             </button>
-          )}
-          <button
-            type="button"
-            disabled={logs.length === 0}
-            onClick={() => {
-              setMenu(null);
-              copyLogText(logs.map(formatAgentLogLine).join('\n'), `已复制全部日志（${logs.length} 条）`);
-            }}
-          >
-            <Copy size={13} /> 全部复制
-          </button>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

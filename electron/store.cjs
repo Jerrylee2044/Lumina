@@ -756,7 +756,7 @@ class Store {
     const stamp = new Date().toISOString().slice(0, 10);
     const result = await dialog.showSaveDialog(win, {
       title: '导出 Lumina 配置',
-      defaultPath: path.join(app.getPath('documents'), `lumina-vnc-backup-${stamp}.json`),
+      defaultPath: path.join(app.getPath('documents'), `lumina-backup-${stamp}.json`),
       filters: [{ name: 'JSON 配置文件', extensions: ['json'] }],
     });
     if (result.canceled || !result.filePath) return { saved: false };

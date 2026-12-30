@@ -169,7 +169,7 @@ class AgentRdpManager {
     if (!fs.existsSync(binary)) {
       throw new Error(
         process.platform === 'win32'
-          ? `Windows RDP 引擎缺失：找不到 ${binary}，请重新安装 Lumina VNC。`
+          ? `Windows RDP 引擎缺失：找不到 ${binary}，请重新安装 Lumina。`
           : `RDP 引擎缺失：找不到 ${binary}`
       );
     }

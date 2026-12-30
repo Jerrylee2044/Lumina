@@ -1,8 +1,8 @@
-# Lumina VNC 开发过程记录
+# Lumina 开发过程记录
 
 本文档按时间顺序记录 Lumina 从初始版本到当前版本的关键需求、技术决策、问题根因、实现方案与验证结果，作为开发文档（[DEVELOPMENT.md](DEVELOPMENT.md)）的补充。记录以 Git 提交与发布 tag 为依据，日期为开发日期（Asia/Shanghai）。
 
-> 记录时间范围：2026-12-19 ～ 2026-12-24。当前版本 v1.14.0。
+> 记录时间范围：2026-12-19 ～ 2026-12-24。当前版本 v1.15.0。
 
 ## 版本里程碑总览
 
@@ -280,6 +280,18 @@
   - 「全部复制」复制整个日志列表（按时间顺序逐行拼接，时间 + 级别 + 正文）；右击日志面板空白区域也可使用「全部复制」；
   - 复制通过 `window.lumina.clipboard.writeText` 完成并给出成功/失败提示；菜单自动限制在窗口可视区域内，点击外部、窗口失焦或按 Esc 关闭，日志数量变化时自动收起。
 - `e2e-agent` 增至 21 项通过（新增执行日志右键菜单验证：菜单项、单行复制无换行、全部复制包含多行与关键日志内容）。
+
+### v1.15.0 品牌统一为 Lumina
+
+- 全仓库清理 “Lumina VNC” 命名残留，项目统一称 **Lumina**：
+  - package.json 包名 `lumina`、productName/应用名/版权/维护者改为 Lumina，appId 改为 `com.lumina.app`；打包产物改为 `Lumina-<version>-amd64.deb`、`Lumina-<version>-x86_64.AppImage`、`Lumina-Setup-<version>-x64.exe`；
+  - Linux 可执行文件/桌面入口/CLI 改为 `lumina`、`lumina.desktop`、`~/.local/opt/lumina`、`~/.local/bin/lumina`；安装与卸载脚本同步并清理旧 Lumina VNC 启动器；
+  - 默认数据目录改为 `~/.config/lumina`，首次启动自动从旧 `~/.config/lumina-vnc` 复制迁移（跳过旧单实例锁/Cookie/Socket 文件）；
+  - RDP 客户端名、远程桌面初始化脚本注释/服务名/日志路径/提示、备份文件名、录屏临时目录、本地 MCP 服务名（`lumina`）统一为 Lumina；MCP 测试断言同步；
+  - README、DEVELOPMENT、HARMONYOS 文档及鸿蒙侧字符串资源同步更新（鸿蒙仍未提交 Git）；
+  - 修复执行日志右键菜单被 Agent 面板 `backdrop-filter`/`overflow:hidden` 裁剪导致实际窗口不可见的问题：菜单改用 `createPortal` 挂载到 `document.body`，坐标按视口限制。
+- `test-agent-core` 116 项通过（MCP serverInfo 名称断言更新为 `lumina`）；`e2e-agent` 21 项、`e2e-agent-ssh` 5 项、打包冒烟 3 项通过。
+- 说明：GitHub 远端仓库 `Jerrylee2044/lumina-vnc` 及其描述需在登录 `gh` 后通过网页/API 重命名为 `Lumina` 并更新描述；本地 remote 暂保持可用地址。
 
 ### 测试与验证演进
 

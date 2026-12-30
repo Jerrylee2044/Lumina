@@ -3,7 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
-const SERVER_NAME = 'lumina-vnc';
+const SERVER_NAME = 'lumina';
 const SERVER_VERSION = '1.5.0';
 const DEFAULT_MCP_PORT = 8766;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;

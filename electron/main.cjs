@@ -17,7 +17,7 @@ const { DemoVncServer } = require('./demo-server.cjs');
 const { AgentManager } = require('./agent/manager.cjs');
 const { LuminaMcpServer } = require('./agent/mcp-server.cjs');
 
-app.setName('Lumina VNC');
+app.setName('Lumina');
 
 // Keep transient stream/socket read errors from surfacing Electron's fatal
 // main-process error dialog; log them so the session can recover or report.
@@ -29,9 +29,18 @@ process.on('unhandledRejection', (reason) => {
 });
 
 const userDataOverride = process.env.LUMINA_USER_DATA;
-const userDataDir = userDataOverride
-  ? path.resolve(userDataOverride)
-  : path.join(app.getPath('appData'), 'lumina-vnc');
+const defaultUserDataDir = path.join(app.getPath('appData'), 'lumina');
+const legacyUserDataDir = path.join(app.getPath('appData'), 'lumina-vnc');
+if (!userDataOverride && !fs.existsSync(defaultUserDataDir) && fs.existsSync(legacyUserDataDir)) {
+  try {
+    fs.cpSync(legacyUserDataDir, defaultUserDataDir, {
+      recursive: true,
+      dereference: false,
+      filter: (src) => !/^(SingletonLock|SingletonCookie|SingletonSocket)$/.test(path.basename(src)),
+    });
+  } catch {}
+}
+const userDataDir = userDataOverride ? path.resolve(userDataOverride) : defaultUserDataDir;
 app.setPath('userData', userDataDir);
 
 const gotLock = app.requestSingleInstanceLock();
@@ -309,7 +318,7 @@ function registerIpc() {
   });
 
   register('recording:start', async () => {
-    const dir = path.join(app.getPath('temp'), 'lumina-vnc-recordings');
+    const dir = path.join(app.getPath('temp'), 'lumina-recordings');
     fs.mkdirSync(dir, { recursive: true });
     const token = crypto.randomUUID();
     const filePath = path.join(dir, `${token}.webm`);
