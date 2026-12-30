@@ -358,6 +358,7 @@ class SshTerminalManager {
     this.store = store;
     this.sessions = new Map();
     this.outputSeq = 0;
+    this.commandSeq = 0;
   }
 
   async open(config, options = {}) {
@@ -470,6 +471,9 @@ class SshTerminalManager {
       recentOutput: '',
       outputRev: 0,
       lastOutputAt: 0,
+      inputBuffer: '',
+      inputPaste: false,
+      recentCommands: [],
       dataListeners: new Set(),
       execCancelers: new Set(),
       agentChain: Promise.resolve(),
@@ -577,6 +581,86 @@ class SshTerminalManager {
     return { ok: true, termId: id, info: session.info };
   }
 
+  _recordUserCommand(session, rawText) {
+    const text = String(rawText || '').replace(/\r\n?/g, '\n').replace(/\n+$/, '').trim();
+    if (!text) return;
+    this.commandSeq += 1;
+    session.recentCommands = [
+      ...(session.recentCommands || []).slice(-29),
+      { seq: this.commandSeq, text: text.slice(0, 12000), at: Date.now() },
+    ];
+  }
+
+  _captureUserInput(session, rawText) {
+    const text = String(rawText == null ? '' : rawText);
+    if (!text) return;
+    const hasBracketedStart = text.includes('\x1b[200~');
+    const lineBreaks = (text.match(/[\r\n]/g) || []).length;
+    if (!hasBracketedStart && !session.inputPaste && lineBreaks >= 1 && text.length > 60) {
+      const block = text
+        .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+        .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
+        .replace(/\x1b./g, '')
+        .replace(/\r\n?/g, '\n')
+        .trim();
+      const combined = `${session.inputBuffer || ''}${session.inputBuffer && block ? '\n' : ''}${block}`.trim();
+      session.inputBuffer = '';
+      if (combined) this._recordUserCommand(session, combined);
+      return;
+    }
+    for (let i = 0; i < text.length; i += 1) {
+      const ch = text[i];
+      if (ch === '\x1b') {
+        const rest = text.slice(i);
+        if (rest.startsWith('\x1b[200~')) {
+          session.inputPaste = true;
+          i += 5;
+          continue;
+        }
+        if (rest.startsWith('\x1b[201~')) {
+          session.inputPaste = false;
+          i += 5;
+          continue;
+        }
+        const csi = rest.match(/^\x1b\[[0-?]*[ -/]*[@-~]/);
+        if (csi) {
+          i += csi[0].length - 1;
+          continue;
+        }
+        const esc = rest.match(/^\x1b.?/);
+        if (esc) {
+          i += esc[0].length - 1;
+          continue;
+        }
+        continue;
+      }
+      if (ch === '\x03' || ch === '\x15') {
+        session.inputBuffer = '';
+        continue;
+      }
+      if (ch === '\x7f' || ch === '\b') {
+        session.inputBuffer = session.inputBuffer.slice(0, -1);
+        continue;
+      }
+      if (ch === '\r' || ch === '\n') {
+        if (session.inputPaste) {
+          session.inputBuffer += '\n';
+          continue;
+        }
+        const command = session.inputBuffer;
+        session.inputBuffer = '';
+        this._recordUserCommand(session, command);
+        continue;
+      }
+      if (ch === '\t') {
+        session.inputBuffer += ' ';
+        continue;
+      }
+      if (ch < ' ') continue;
+      session.inputBuffer += ch;
+    }
+  }
+
   write(termId, data, broadcast = false) {
     const text = String(data == null ? '' : data);
     if (!text) return { ok: true };
@@ -585,6 +669,7 @@ class SshTerminalManager {
     for (const session of targets) {
       if (!session || session.closed) continue;
       try {
+        this._captureUserInput(session, text);
         if (session.stream && session.stream.writable !== false) {
           session.stream.write(text);
           written = true;
@@ -778,6 +863,17 @@ class SshTerminalManager {
       if (!session.closed && session.connectionId === id) output += session.recentOutput || '';
     }
     return output.slice(-16000);
+  }
+
+  getRecentCommandsByConnection(connectionId) {
+    const id = String(connectionId || '');
+    if (!id) return [];
+    const out = [];
+    for (const session of this.sessions.values()) {
+      if (session.closed || session.connectionId !== id) continue;
+      for (const item of session.recentCommands || []) out.push(item);
+    }
+    return out.sort((a, b) => (Number(a.seq) || 0) - (Number(b.seq) || 0));
   }
 
   getOutputSnapshotByConnection(connectionId) {

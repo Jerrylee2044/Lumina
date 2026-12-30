@@ -319,6 +319,13 @@ class AgentManager {
             return this.sshTerminalManager.getOutputSnapshotByConnection(connectionId);
           }
         : null;
+    const terminalCommandProvider =
+      protocol === 'ssh'
+        ? () => {
+            if (!this.sshTerminalManager || typeof this.sshTerminalManager.getRecentCommandsByConnection !== 'function') return [];
+            return this.sshTerminalManager.getRecentCommandsByConnection(connectionId);
+          }
+        : null;
     const assistTerminalState = { lastText: '', lastRev: 0 };
 
     const rdpSessionProvider = () => {
@@ -450,6 +457,7 @@ class AgentManager {
       changePlan: options.changePlan || null,
       assistMode: Boolean(options.assistMode),
       terminalStateProvider,
+      terminalCommandProvider,
       assistTerminalState,
       emit: emitToRenderer,
       confirm,

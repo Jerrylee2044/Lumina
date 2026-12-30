@@ -7,6 +7,7 @@ const { FrameRing } = require('./frame-ring.cjs');
 const { riskQuestion, stepDoneQuestion, riskScoreFromAnswer, probabilityFromAnswer } = require('./decider.cjs');
 const { parseBatch, parseLine, toToolCommand, extractJsonStringField } = require('./commands.cjs');
 const { terminalDelta, looksLikeShellPrompt } = require('./terminal-observe.cjs');
+const { parsePlanSteps, analyzePlanCommand } = require('./assist-plan-check.cjs');
 
 class AgentStopError extends Error {
   constructor(message, code = 'stopped') {
@@ -860,6 +861,7 @@ class AgentRuntime {
     this.assistMode = Boolean(deps.assistMode);
     this.assistPollMs = Math.min(15000, Math.max(50, Number(this.settings.assistPollMs) > 0 ? Number(this.settings.assistPollMs) : 4000));
     this.terminalStateProvider = typeof deps.terminalStateProvider === 'function' ? deps.terminalStateProvider : null;
+    this.terminalCommandProvider = typeof deps.terminalCommandProvider === 'function' ? deps.terminalCommandProvider : null;
     this.assistTerminalState =
       deps.assistTerminalState && typeof deps.assistTerminalState === 'object'
         ? deps.assistTerminalState
@@ -974,6 +976,25 @@ class AgentRuntime {
       }
       await this.sleep(120);
     }
+  }
+
+  _inspectAssistCommands({ planSteps = [], lastCommandSeq = 0, expectedStep = 0 } = {}) {
+    const provider = this.terminalCommandProvider;
+    if (!provider) return { commands: [], lastCommandSeq, results: [] };
+    let commands = [];
+    try {
+      commands = provider() || [];
+    } catch {
+      commands = [];
+    }
+    const fresh = (Array.isArray(commands) ? commands : []).filter((item) => Number(item && item.seq) > lastCommandSeq);
+    if (!fresh.length) return { commands: [], lastCommandSeq, results: [] };
+    const nextSeq = Math.max(...fresh.map((item) => Number(item.seq) || 0));
+    const results = fresh.map((item) => ({
+      command: String(item.text || ''),
+      result: analyzePlanCommand(item.text, planSteps, { expectedStep }),
+    }));
+    return { commands: fresh, lastCommandSeq: nextSeq, results };
   }
 
   async _decide(questions, { text = '', images = [], state = null, signal } = {}) {
@@ -1370,7 +1391,8 @@ class AgentRuntime {
         '   - 发现错误：`【错误提示】第 N 步 异常 — 一句话原因（≤30 字）`，换行 `【修复建议】一句话修正方法（≤40 字）`',
         '   - 需要工程师手动做只读检查时，追加一行 `【建议命令】只读命令`（仅一条，禁止任何变更类命令）',
         '   - 仍在执行/暂无新结果时只回复一行 `【观察】正在等待第 N 步完成…`，不要猜测成功，也不要重复之前的结论',
-        '5. 绝不要调用被禁止的工具。',
+        '5. 系统会自动把工程师实际执行的命令与方案步骤命令做一致性比对，并把结果附在“终端新增输出”消息中。若命令与方案不一致，必须以【错误提示】开头指出偏差（例如顺序、缺少/修改的命令）并给出【修复建议】，绝不能把偏离方案的操作判定为通过。',
+        '6. 绝不要调用被禁止的工具。',
       ].join('\n'));
       if (this.changePlan) {
         systemParts.push(`当前辅助的变更方案：《${this.changePlan.name}》`);
@@ -1384,6 +1406,17 @@ class AgentRuntime {
         '3. 用户批准前不得执行任何会改变远程状态的操作。用户拒绝或提出反馈时，根据反馈修改计划后重新提交。',
         '4. 用户批准后严格按已批准的计划执行。执行期间若某条命令被判定为高风险，系统会要求用户再次人工确认；未获确认或用户拒绝时任务将立即中断。',
       ].join('\n'));
+    }
+    const planSteps = this.assistMode && this.changePlan ? parsePlanSteps(this.changePlan.content) : [];
+    let lastCheckedCommandSeq = 0;
+    if (this.assistMode && this.terminalCommandProvider) {
+      try {
+        const existing = this.terminalCommandProvider() || [];
+        lastCheckedCommandSeq = (Array.isArray(existing) ? existing : []).reduce(
+          (max, item) => Math.max(max, Number(item && item.seq) || 0),
+          0
+        );
+      } catch {}
     }
     let initialTerminalTail = '';
     if (this.assistMode && this.terminalStateProvider) {
@@ -1432,6 +1465,8 @@ class AgentRuntime {
     const actionCounts = new Map();
     let todos = [];
     let lastAssistSignature = '';
+    let lastAssistStepNum = 0;
+    let lastAssistTitle = '';
     let lastCompactStep = -Infinity;
     const todoSummaryText = () =>
       todos.length ? `\n当前任务清单：${todos.map((t) => `[${t.status}] ${t.content}`).join('；')}` : '';
@@ -1886,11 +1921,53 @@ class AgentRuntime {
                 this._emit({ type: 'assist', step: stepCount, level, text, advice });
                 this._log(level === 'error' ? 'warn' : 'info', text.replace(/\n+/g, ' ｜ ').slice(0, 600), { step: stepCount, tool: 'assist' });
               }
+              const stepNumMatch = String(advice && advice.stepLabel ? advice.stepLabel : '').match(/第\s*(\d+)\s*步/);
+              if (stepNumMatch) lastAssistStepNum = Number(stepNumMatch[1]) || lastAssistStepNum;
             } else {
               this._log('info', '等待工程师继续操作…', { step: stepCount, tool: 'assist' });
             }
             const activity = await this._waitAssistTerminalActivity({ signal, checkCancel, checkDeadline });
             if (activity && activity.changed) {
+              let commandCheckNote = '';
+              if (this.terminalCommandProvider && planSteps.length) {
+                const inspected = this._inspectAssistCommands({
+                  planSteps,
+                  lastCommandSeq: lastCheckedCommandSeq,
+                  expectedStep: lastAssistStepNum,
+                });
+                lastCheckedCommandSeq = inspected.lastCommandSeq;
+                const deviation = inspected.results.find((item) => item.result && item.result.status === 'mismatch');
+                const matched = inspected.results.find((item) => item.result && item.result.status === 'match');
+                if (deviation) {
+                  const dev = deviation.result;
+                  const stepNum = dev.matchedStep || lastAssistStepNum || 0;
+                  const label = stepNum ? `第 ${stepNum} 步` : '当前步骤';
+                  const canonical = [
+                    `【错误提示】${label} 异常 — ${dev.summary}`,
+                    '【修复建议】请按方案重新执行该步骤；若确有修改必要，请先人工确认影响后再继续',
+                  ].join('\n');
+                  const normalized = normalizeAssistAdvice(canonical);
+                  if (normalized) {
+                    const sig = normalized.advice
+                      ? [normalized.level, normalized.advice.kind, normalized.advice.verdict, normalized.advice.stepLabel, normalized.advice.detail, normalized.advice.next, normalized.advice.command].join('|')
+                      : `${normalized.level}|${normalized.text}`;
+                    if (sig !== lastAssistSignature) {
+                      lastAssistSignature = sig;
+                      this._emit({ type: 'assist', step: stepCount, level: normalized.level, text: normalized.text, advice: normalized.advice });
+                      this._log('warn', normalized.text.replace(/\n+/g, ' ｜ ').slice(0, 600), { step: stepCount, tool: 'assist' });
+                    }
+                  }
+                  if (stepNum) lastAssistStepNum = stepNum;
+                  if (dev.title) lastAssistTitle = dev.title;
+                  commandCheckNote = `系统自动命令校验：不一致（${dev.summary}）。请在回复开头用【错误提示】指出命令偏差并给出【修复建议】，不得判定为通过。`;
+                } else if (matched) {
+                  lastAssistStepNum = matched.result.matchedStep || lastAssistStepNum;
+                  lastAssistTitle = matched.result.title || lastAssistTitle;
+                  commandCheckNote = `系统自动命令校验：实际执行命令与方案第 ${matched.result.matchedStep} 步一致。`;
+                } else {
+                  commandCheckNote = '系统自动命令校验：未匹配到方案中的步骤命令（可能是额外检查或手动命令），请根据方案步骤谨慎判断。';
+                }
+              }
               messages.push({
                 role: 'user',
                 content: [
@@ -1898,6 +1975,7 @@ class AgentRuntime {
                   '<<<TERMINAL_DELTA',
                   activity.delta,
                   'TERMINAL_DELTA>>>',
+                  commandCheckNote,
                   todoSummaryText(),
                   '请据此校验当前步骤并直接回复（无需调用 observe_terminal，除非确需更多历史）：',
                   '- 若当前步骤已完成：第一行输出【步骤总结】第 N 步 完成 — 已执行内容与关键输出依据；第二行输出【下一步提示】下一步操作；并调用 todo_write 更新步骤状态。',

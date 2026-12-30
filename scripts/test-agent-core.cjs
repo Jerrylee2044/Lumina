@@ -15,6 +15,8 @@ const { LuminaMcpServer } = require('../electron/agent/mcp-server.cjs');
 const { TaskChangeTracker, applyRollback, collapsePaths, resolveSftpTarget, runScript } = require('../electron/agent/rollback.cjs');
 const { extractPlanDocument, extractDocxText } = require('../electron/agent/plan-doc.cjs');
 const { sanitizeTerminalText, terminalDelta, looksLikeShellPrompt } = require('../electron/agent/terminal-observe.cjs');
+const { parsePlanSteps, analyzePlanCommand } = require('../electron/agent/assist-plan-check.cjs');
+const { SshTerminalManager } = require('../electron/ssh-terminal.cjs');
 const {
   createLocalDecider,
   createModelDecider,
@@ -157,7 +159,7 @@ async function main() {
     }
 
     /* ---------------- runtime helpers ---------------- */
-    const makeRuntime = ({ script, handlers = {}, settings = {}, confirm, autoVerify = true, session = {}, timeoutOverrides = {}, decider = null, stream = false, tracker = null, changePlan = null, history = [], assistMode = false, terminalStateProvider = null, assistTerminalState = null }) => {
+    const makeRuntime = ({ script, handlers = {}, settings = {}, confirm, autoVerify = true, session = {}, timeoutOverrides = {}, decider = null, stream = false, tracker = null, changePlan = null, history = [], assistMode = false, terminalStateProvider = null, terminalCommandProvider = null, assistTerminalState = null }) => {
       const calls = [];
       const events = [];
       const audits = [];
@@ -243,6 +245,7 @@ async function main() {
         changePlan,
         assistMode,
         terminalStateProvider,
+        terminalCommandProvider,
         assistTerminalState,
         history,
         audit: { append: (entry) => audits.push(entry) },
@@ -1146,6 +1149,78 @@ async function main() {
       );
     }
 
+    /* ---------------- assist: plan command consistency ---------------- */
+    {
+      const planText = [
+        '步骤 11：创建构建暂存区并写入 VERSION',
+        'source /tmp/lumina-chg-20261230/env.sh',
+        'set -euo pipefail',
+        'B="$CHG_HOME/work/build-v1.0.0"',
+        'mkdir -p "$B/conf" "$B/bin"',
+        'echo "v1.0.0" > "$B/VERSION"',
+        '预期结果：目录下存在 VERSION。',
+        '步骤 12：写入配置',
+        'source /tmp/lumina-chg-20261230/env.sh',
+        'set -euo pipefail',
+        'B="$CHG_HOME/work/build-v1.0.0"',
+        'echo "REQUEST_TIMEOUT=30" >> "$B/conf/app.conf"',
+        '预期结果：配置追加超时参数。',
+      ].join('\n');
+      const steps = parsePlanSteps(planText);
+      const exact = analyzePlanCommand(steps.find((s) => s.num === 11).command, steps);
+      const reordered = analyzePlanCommand(
+        [
+          'set -euo pipefail',
+          'B="$CHG_HOME/work/build-v1.0.0"',
+          'source /tmp/lumina-chg-20261230/env.sh',
+          'mkdir -p "$B/conf" "$B/bin"',
+          'echo "v1.0.0" > "$B/VERSION"',
+        ].join('\n'),
+        steps
+      );
+      const modified = analyzePlanCommand(
+        [
+          'source /tmp/lumina-chg-20261230/env.sh',
+          'set -euo pipefail',
+          'B="$CHG_HOME/work/build-v1.0.0"',
+          'mkdir -p "$B/conf" "$B/bin"',
+          'echo "v1.0.1" > "$B/VERSION"',
+        ].join('\n'),
+        steps
+      );
+      const checkOnly = analyzePlanCommand('ls -la /tmp/lumina-chg-20261230', steps, { expectedStep: 11 });
+      check(
+        'plan step parsing and command analysis detect reordered or modified commands while ignoring standalone check commands',
+        steps.length === 2 &&
+          steps[0].num === 11 &&
+          exact.status === 'match' &&
+          exact.matchedStep === 11 &&
+          reordered.status === 'mismatch' &&
+          reordered.diffType === 'order' &&
+          reordered.matchedStep === 11 &&
+          reordered.summary.includes('source env.sh') &&
+          reordered.summary.includes('$CHG_*') &&
+          reordered.summary.includes('set -u') &&
+          modified.status === 'mismatch' &&
+          modified.diffType === 'content' &&
+          modified.summary.includes('v1.0.1') &&
+          checkOnly.status === 'unknown',
+        JSON.stringify({ steps: steps.length, exact, reordered, modified, checkOnly })
+      );
+
+      const manager = new SshTerminalManager(() => {}, null);
+      const fakeSession = { inputBuffer: '', inputPaste: false, recentCommands: [], closed: false };
+      manager._captureUserInput(fakeSession, '\x1b[200~set -euo pipefail\rB="$CHG_HOME/work/build-v1.0.0"\rsource /tmp/chg/env.sh\x1b[201~');
+      manager._captureUserInput(fakeSession, '\r');
+      const pasted = fakeSession.recentCommands[0];
+      check(
+        'SSH terminal input capture records a bracketed multiline paste as one command block',
+        Boolean(pasted) &&
+          pasted.text.includes('set -euo pipefail\nB="$CHG_HOME/work/build-v1.0.0"\nsource /tmp/chg/env.sh'),
+        JSON.stringify({ commands: fakeSession.recentCommands })
+      );
+    }
+
     /* ---------------- runtime: assist terminal delta wake ---------------- */
     {
       const terminal = { available: true, rev: 1, lastOutputAt: Date.now(), text: 'user@host:~$ ' };
@@ -1202,6 +1277,74 @@ async function main() {
           !String(deltaMessage.content).includes('# 步骤') &&
           res.status === 'cancelled',
         JSON.stringify({ firstReady, callsAfterFirst, callsWhileIdle, secondReady, status: res.status, calls: assistRun.modelCalls.length })
+      );
+    }
+
+    /* ---------------- runtime: assist plan command mismatch warning ---------------- */
+    {
+      const planText = [
+        '步骤 11：创建构建暂存区并写入 VERSION',
+        'source /tmp/lumina-chg-20261230/env.sh',
+        'set -euo pipefail',
+        'B="$CHG_HOME/work/build-v1.0.0"',
+        'mkdir -p "$B/conf" "$B/bin"',
+        'echo "v1.0.0" > "$B/VERSION"',
+        '预期结果：目录下存在 VERSION。',
+      ].join('\n');
+      const terminal = { available: true, rev: 1, lastOutputAt: Date.now(), text: 'user@host:~$ ' };
+      const commands = [];
+      const shared = { lastText: '', lastRev: 0 };
+      const run = makeRuntime({
+        script: [
+          { content: '【步骤校验】第 11 步 未完成 — 等待执行步骤 11；【下一步提示】请执行第 11 步', toolCalls: [] },
+          { content: '【步骤校验】第 11 步 未完成 — 命令顺序与方案不一致；【下一步提示】请按方案顺序重新执行', toolCalls: [] },
+        ],
+        settings: { safetyMode: 'full', assistPollMs: 5, maxSteps: 8 },
+        changePlan: { name: 'plan.md', content: planText },
+        assistMode: true,
+        terminalStateProvider: () => terminal,
+        terminalCommandProvider: () => commands,
+        assistTerminalState: shared,
+      });
+      const waitFor = async (fn, ms = 4000) => {
+        const start = Date.now();
+        while (Date.now() - start < ms) {
+          if (fn()) return true;
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+        return false;
+      };
+      const p = run.runtime.run('');
+      const first = await waitFor(() => run.events.some((e) => e.type === 'assist' && String(e.text).includes('第 11 步 未完成')));
+      const modifiedCmd = [
+        'set -euo pipefail',
+        'B="$CHG_HOME/work/build-v1.0.0"',
+        'source /tmp/lumina-chg-20261230/env.sh',
+        'mkdir -p "$B/conf" "$B/bin"',
+        'echo "v1.0.0" > "$B/VERSION"',
+      ].join('\n');
+      commands.push({ seq: 1, text: modifiedCmd, at: Date.now() });
+      terminal.text = `user@host:~$ ${modifiedCmd}\nuser@host:~$ `;
+      terminal.rev = 2;
+      terminal.lastOutputAt = Date.now();
+      const warned = await waitFor(
+        () => run.events.some((e) => e.type === 'assist' && e.level === 'error' && String(e.text).includes('行顺序与方案不一致')),
+        5000
+      );
+      const modelMsg = run.modelCalls[1]
+        ? run.modelCalls[1].messages.find((m) => m.role === 'user' && String(m.content).includes('TERMINAL_DELTA'))
+        : null;
+      run.runtime.cancel();
+      await p;
+      check(
+        'assist mode compares the executed command with the plan step, emits a deterministic deviation warning, and informs the model',
+        first &&
+          warned &&
+          modelMsg &&
+          String(modelMsg.content).includes('系统自动命令校验：不一致') &&
+          String(modelMsg.content).includes('source env.sh') &&
+          run.events.some((e) => e.type === 'assist' && e.level === 'error' && String(e.text).includes('以【错误提示】') === false),
+        JSON.stringify({ first, warned, note: modelMsg ? String(modelMsg.content).slice(0, 260) : '', levels: run.events.filter((e) => e.type === 'assist').map((e) => e.level) })
       );
     }
 
