@@ -2,7 +2,7 @@
 
 本文档按时间顺序记录 Lumina 从初始版本到当前版本的关键需求、技术决策、问题根因、实现方案与验证结果，作为开发文档（[DEVELOPMENT.md](DEVELOPMENT.md)）的补充。记录以 Git 提交与发布 tag 为依据，日期为开发日期（Asia/Shanghai）。
 
-> 记录时间范围：2026-12-19 ～ 2026-12-24。当前版本 v1.11.6。
+> 记录时间范围：2026-12-19 ～ 2026-12-24。当前版本 v1.12.0。
 
 ## 版本里程碑总览
 
@@ -244,6 +244,20 @@
   - 若新进度建议本身是异常/警告，则自动切换后继续保持锁定。
 - 观察类建议解析等待文本中的步骤号（如 `【观察】正在等待第 2 步操作…` → `第 2 步`），用于界面步骤标签显示与进度判断；避免误解析文档瑕疵说明中的“步骤 6”。
 - `test-agent-core` 112 项、`e2e-agent` 20 项通过（新增加等待步骤解析断言；e2e 验证第一步警告锁定、同步骤异常排队后，进入第 2 步等待时自动切换并解除暂停刷新）。
+
+### v1.12.0 辅助变更终端/Agent/建议协同重做（事件驱动 + 增量观察 + 步骤总结）
+
+- 日志根因（`agent-audit.jsonl` 2026-12-30 23:36–23:42 辅助任务）：辅助模式每 ~5 秒执行一次 `observe_terminal` 并拿回整段 16k 终端缓冲，约每 10 秒触发一次上下文压缩（32k→29k 反复），模型陷入“读取整段终端→上下文压缩→再读取”的循环，导致步骤完成后没有总结、下一步操作无回显。
+- 终端观察层：
+  - 新增 `electron/agent/terminal-observe.cjs`：`sanitizeTerminalText`（去除 OSC/CSI/控制符，处理 `\r` 覆盖与空白）、`terminalDelta(prev, next)`（支持截断缓冲的增量提取）、`looksLikeShellPrompt`（识别 shell 提示符）。
+  - `SshTerminalManager` 终端缓冲从 16k 扩至 64k，记录 `outputRev` 与 `lastOutputAt`，新增 `getOutputSnapshotByConnection` 返回 `{ available, rev, lastOutputAt, text }`。
+  - `observe_terminal` 在辅助模式下只返回自上次观察后的增量（并标记 `changed`），无新增时返回 `changed:false`。
+- 运行时协同：
+  - 辅助模式启动时把当前终端最近 4k 内容写入初始上下文并记录游标；每轮建议输出后调用 `_waitAssistTerminalActivity` 等待终端变化：检测到新增输出、命令结束（提示符返回且静默 ≥700ms）或 6 秒兜底后才唤醒模型，只注入 `TERMINAL_DELTA` 增量 + 当前 todo 清单；无终端快照的会话回退到 `assistPollMs` 轮询。
+  - 辅助模式关闭周期性自动上下文压缩（避免压缩循环）；`compactMessages` 仍保证发送上下文不超过 48k 字符。
+  - 系统提示强制步骤完成时输出 `【步骤总结】第 N 步 完成 — 关键依据` + `【下一步提示】`；解析器支持 `步骤总结/完成总结/总结` 标签，生成 `verdict=完成` 的 ok 级建议卡片。
+- UI：摘要卡片显示步骤号 + 完成 + 完成依据 + 下一步；出现 `完成` 或更高步骤时自动解除异常锁定并切换。
+- `test-agent-core` 113 项通过（新增终端清洗/增量提取、辅助模式事件驱动唤醒只注入 delta、步骤总结解析断言）；`e2e-agent` 20 项、`e2e-agent-ssh` 5 项通过。
 
 ### 测试与验证演进
 

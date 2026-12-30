@@ -5,6 +5,7 @@ const crypto = require('crypto');
 const { StringDecoder } = require('string_decoder');
 const { Client } = require('ssh2');
 const { friendlySshError } = require('./ssh-forward.cjs');
+const { sanitizeTerminalText } = require('./agent/terminal-observe.cjs');
 
 const AGENT_MARKER_OSC = '777';
 const AGENT_TERMINAL_MAX_WRAPPER_BYTES = 3800;
@@ -356,6 +357,7 @@ class SshTerminalManager {
     this.emit = emit;
     this.store = store;
     this.sessions = new Map();
+    this.outputSeq = 0;
   }
 
   async open(config, options = {}) {
@@ -466,6 +468,8 @@ class SshTerminalManager {
       cols,
       rows,
       recentOutput: '',
+      outputRev: 0,
+      lastOutputAt: 0,
       dataListeners: new Set(),
       execCancelers: new Set(),
       agentChain: Promise.resolve(),
@@ -526,7 +530,10 @@ class SshTerminalManager {
       if (text) {
         const visible = session.displayFilter ? session.displayFilter.push(text) : text;
         if (visible) {
-          session.recentOutput = (session.recentOutput + visible).slice(-16000);
+          session.recentOutput = (session.recentOutput + visible).slice(-64000);
+          this.outputSeq += 1;
+          session.outputRev = this.outputSeq;
+          session.lastOutputAt = Date.now();
           this.emit('sshterm:data', { termId: id, data: visible });
         }
         for (const listener of [...session.dataListeners]) {
@@ -658,7 +665,10 @@ class SshTerminalManager {
         if (!filter) return;
         const visible = filter.flush();
         if (visible) {
-          session.recentOutput = (session.recentOutput + visible).slice(-16000);
+          session.recentOutput = (session.recentOutput + visible).slice(-64000);
+          this.outputSeq += 1;
+          session.outputRev = this.outputSeq;
+          session.lastOutputAt = Date.now();
           this.emit('sshterm:data', { termId: session.id, data: visible });
         }
       };
@@ -770,6 +780,28 @@ class SshTerminalManager {
     return output.slice(-16000);
   }
 
+  getOutputSnapshotByConnection(connectionId) {
+    const id = String(connectionId || '');
+    if (!id) return { available: false, rev: 0, lastOutputAt: 0, text: '' };
+    let raw = '';
+    let rev = 0;
+    let lastOutputAt = 0;
+    let available = false;
+    for (const session of this.sessions.values()) {
+      if (session.closed || session.connectionId !== id) continue;
+      available = true;
+      raw += session.recentOutput || '';
+      rev = Math.max(rev, Number(session.outputRev) || 0);
+      lastOutputAt = Math.max(lastOutputAt, Number(session.lastOutputAt) || 0);
+    }
+    return {
+      available,
+      rev,
+      lastOutputAt,
+      text: sanitizeTerminalText(raw.slice(-64000)),
+    };
+  }
+
   trustHostKey(hostKey) {
     if (!hostKey || !hostKey.host) throw new Error('无效的主机指纹信息');
     return this.store.setKnownHost(hostKey.host, hostKey.port || 22, hostKey);
@@ -780,4 +812,4 @@ class SshTerminalManager {
   }
 }
 
-module.exports = { SshTerminalManager, buildAgentExecWrapper, AGENT_TERMINAL_MAX_WRAPPER_BYTES, ConsoleDisplayFilter, fingerprintOf, parseKeyAlgorithm };
+module.exports = { SshTerminalManager, buildAgentExecWrapper, AGENT_TERMINAL_MAX_WRAPPER_BYTES, ConsoleDisplayFilter, sanitizeTerminalText, fingerprintOf, parseKeyAlgorithm };

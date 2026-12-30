@@ -6,6 +6,7 @@ const { openAiTools, toolNames } = require('./tools.cjs');
 const { FrameRing } = require('./frame-ring.cjs');
 const { riskQuestion, stepDoneQuestion, riskScoreFromAnswer, probabilityFromAnswer } = require('./decider.cjs');
 const { parseBatch, parseLine, toToolCommand, extractJsonStringField } = require('./commands.cjs');
+const { terminalDelta, looksLikeShellPrompt } = require('./terminal-observe.cjs');
 
 class AgentStopError extends Error {
   constructor(message, code = 'stopped') {
@@ -582,13 +583,16 @@ function classifyAssistLevel(text) {
   if (!value) return 'info';
   if (/【错误提示】|【异常】|【错误】|发现错误|操作错误|执行错误|步骤校验[^\n]{0,100}(异常|未通过|失败|不符合|错误)|步骤\s*\d+[^\n]{0,60}(操作错误|执行失败|校验失败)/i.test(value)) return 'error';
   if (/【警告】|【注意】|步骤校验[^\n]{0,100}(未完成|尚未完成|待确认|部分完成)|步骤\s*\d+[^\n]{0,40}(尚未开始|未执行)|疑似/i.test(value)) return 'warn';
-  if (/【步骤校验】[^\n]{0,140}(通过|正确|正常|已完成)|【通过】|校验通过/i.test(value)) return 'ok';
+  if (/【步骤校验】[^\n]{0,140}(通过|正确|正常|已完成|完成)|【通过】|校验通过/i.test(value)) return 'ok';
   return 'info';
 }
 
-const ASSIST_LABEL_WORDS = '步骤校验|校验结果|校验|结论|错误提示|错误|异常|修复建议|解决方案|下一步提示|下一步|建议|操作提示|命令|检查命令|建议命令|观察|注意|警告|提醒|依据|原因|说明';
+const ASSIST_LABEL_WORDS = '步骤总结|完成总结|总结|步骤校验|校验结果|校验|结论|错误提示|错误|异常|修复建议|解决方案|下一步提示|下一步|建议|操作提示|命令|检查命令|建议命令|观察|注意|警告|提醒|依据|原因|说明';
 const ASSIST_LABEL_SOURCE = `【(${ASSIST_LABEL_WORDS})】`;
 const ASSIST_LABEL_KIND = {
+  步骤总结: 'summary',
+  完成总结: 'summary',
+  总结: 'summary',
   步骤校验: 'verdict',
   校验结果: 'verdict',
   校验: 'verdict',
@@ -697,7 +701,7 @@ function parseAssistVerdict(segment) {
   const patterns = [
     ['未完成', /(尚未完成|未完成|尚未开始|未开始|尚未执行|未执行|待执行|待完成|等待中)/],
     ['异常', /(存在异常|异常|失败|错误|不一致|不符合|不通过|未通过)/],
-    ['通过', /(校验通过|通过|已完成|正确|正常|符合预期|符合)/],
+    ['通过', /(校验通过|通过|已完成|完成|正确|正常|符合预期|符合)/],
   ];
   for (const [state, re] of patterns) {
     const match = rest.match(re);
@@ -744,6 +748,12 @@ function normalizeAssistAdvice(raw, { step } = {}) {
     verdict = parsed.verdict;
     detail = parsed.detail;
   }
+  if (segments.summary) {
+    const parsed = parseAssistVerdict(segments.summary);
+    if (!stepLabel && parsed.stepLabel) stepLabel = parsed.stepLabel;
+    verdict = parsed.verdict === '异常' || parsed.verdict === '未完成' ? parsed.verdict : '完成';
+    detail = [parsed.detail, detail].filter(Boolean).join('；');
+  }
   if (segments.error) {
     const parsed = parseAssistError(segments.error);
     if (!stepLabel && parsed.stepLabel) stepLabel = parsed.stepLabel;
@@ -767,7 +777,8 @@ function normalizeAssistAdvice(raw, { step } = {}) {
     if (waitMatch) stepLabel = `第 ${waitMatch[1] || waitMatch[2]} 步`;
   }
 
-  const hasStepVerdict = Boolean(segments.verdict) || Boolean(segments.error) || verdict === '通过' || verdict === '未完成';
+  const hasStepVerdict =
+    Boolean(segments.verdict) || Boolean(segments.summary) || Boolean(segments.error) || verdict === '通过' || verdict === '未完成' || verdict === '完成';
   const isError = Boolean(segments.error) || verdict === '异常';
   if (isError) verdict = '异常';
   else if (!verdict && (hasStepVerdict || stepLabel || detail)) verdict = hasStepVerdict || stepLabel ? '提示' : '';
@@ -848,6 +859,11 @@ class AgentRuntime {
     this.changePlan = normalizeChangePlan(deps.changePlan);
     this.assistMode = Boolean(deps.assistMode);
     this.assistPollMs = Math.min(15000, Math.max(50, Number(this.settings.assistPollMs) > 0 ? Number(this.settings.assistPollMs) : 4000));
+    this.terminalStateProvider = typeof deps.terminalStateProvider === 'function' ? deps.terminalStateProvider : null;
+    this.assistTerminalState =
+      deps.assistTerminalState && typeof deps.assistTerminalState === 'object'
+        ? deps.assistTerminalState
+        : { lastText: '', lastRev: 0 };
     this.history = Array.isArray(deps.history)
       ? deps.history
           .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string' && m.content.trim())
@@ -855,7 +871,7 @@ class AgentRuntime {
       : [];
     this.planApproved = false;
     this.planMode = !this.assistMode && (Boolean(this.settings.planMode) || Boolean(this.changePlan));
-    this.autoCompact = this.settings.autoCompact !== false;
+    this.autoCompact = this.settings.autoCompact !== false && !this.assistMode;
     this.permissionRules = this.settings.permissionRules || '';
     this.compactTriggerChars = Number(this.settings.compactTriggerChars) > 0 ? Number(this.settings.compactTriggerChars) : 32000;
     this.compactKeepRecent = Math.min(20, Math.max(2, Number.parseInt(this.settings.compactKeepRecent, 10) || 8));
@@ -908,6 +924,56 @@ class AgentRuntime {
       await this.sleep(Math.min(200, Math.max(0, end - this.now())));
     }
     if (this._cancelled || (signal && signal.aborted)) throw new AgentCancelledError();
+  }
+
+  async _waitAssistTerminalActivity({ signal, checkCancel, checkDeadline } = {}) {
+    const provider = this.terminalStateProvider;
+    const state = this.assistTerminalState;
+    if (!provider || !state) return { changed: false };
+    let firstChangedAt = 0;
+    let sawAvailable = false;
+    const ensureAlive = () => {
+      if (this._cancelled || (signal && signal.aborted)) throw new AgentCancelledError();
+      if (typeof checkCancel === 'function') checkCancel();
+      if (typeof checkDeadline === 'function') checkDeadline();
+    };
+    while (true) {
+      ensureAlive();
+      let snap = null;
+      try {
+        snap = provider();
+      } catch {
+        snap = null;
+      }
+      if (!snap || !snap.available || typeof snap.text !== 'string') {
+        if (!sawAvailable) return { changed: false };
+        await this.sleep(150);
+        continue;
+      }
+      sawAvailable = true;
+      const rev = Number(snap.rev) || 0;
+      const changed = snap.text !== state.lastText || rev !== Number(state.lastRev || 0);
+      if (changed) {
+        const delta = terminalDelta(state.lastText, snap.text);
+        if (!delta.trim()) {
+          state.lastText = snap.text;
+          state.lastRev = rev;
+          firstChangedAt = 0;
+          await this.sleep(150);
+          continue;
+        }
+        if (!firstChangedAt) firstChangedAt = this.now();
+        const now = this.now();
+        const quietFor = now - (Number(snap.lastOutputAt) || now);
+        const sinceFirst = now - firstChangedAt;
+        if ((quietFor >= 700 && looksLikeShellPrompt(snap.text)) || sinceFirst >= 6000) {
+          state.lastText = snap.text;
+          state.lastRev = rev;
+          return { changed: true, delta: truncateText(delta, 6400).text };
+        }
+      }
+      await this.sleep(120);
+    }
   }
 
   async _decide(questions, { text = '', images = [], state = null, signal } = {}) {
@@ -1296,14 +1362,14 @@ class AgentRuntime {
         '唯一允许的工具：observe_terminal（读取工程师在 SSH 终端里已产生的输出）、gui_screenshot / gui_inspect / ui_snapshot / locate_text / ui_windows / gui_wait（只读取远程桌面画面/UI 树，不发送输入）、todo_write（维护步骤清单）。',
         '工作流程：',
         '1. 先仔细阅读方案全文，用 todo_write 将方案拆解为可校验的步骤清单（初始 pending），并给出第 1 步操作提示与预期校验点。',
-        '2. 之后只通过 observe_terminal 或截图读取工程师手动操作产生的输出/画面变化；每完成一步更新 todo 并输出校验结论。',
-        '3. 需要额外证据时，不要自己执行命令；在【下一步提示】中明确告诉工程师手动执行哪条只读检查命令（如 cat/ls/ss/ps），随后读取终端输出或画面判断。',
-        '4. 每次回复必须简洁结构化，总共不超过 3 行，禁止 Markdown 标题/加粗/列表/代码块/表情，禁止重复方案原文：',
-        '   - 校验通过：`【步骤校验】第 N 步 通过 — 一句话依据（≤30 字）`，换行 `【下一步提示】下一步操作（≤40 字）`',
-        '   - 尚未完成/等待操作：`【步骤校验】第 N 步 未完成 — 缺少什么（≤30 字）`，换行 `【下一步提示】工程师需要做什么（≤40 字）`',
+        '2. 工程师在 SSH 终端手动执行操作；运行时会自动推送“终端新增输出”增量消息（也可用 observe_terminal 读取增量）以及桌面画面变化，请只根据新增内容校验当前步骤，不要重复读取整段历史。',
+        '3. 每完成一步必须调用 todo_write 更新步骤状态；需要额外证据时不要自己执行命令，在【下一步提示】中明确告诉工程师手动执行哪条只读检查命令（如 cat/ls/ss/ps）。',
+        '4. 每次回复必须简洁结构化（总共不超过 3 行），禁止 Markdown 标题/加粗/列表/代码块/表情，禁止重复方案原文：',
+        '   - 步骤刚完成（必须给出总结，不能只说等待下一步）：第一行 `【步骤总结】第 N 步 完成 — 已执行内容与关键输出依据（≤60 字）`，第二行 `【下一步提示】下一步操作（≤50 字）`',
+        '   - 尚未完成但有新输出：`【步骤校验】第 N 步 未完成 — 缺少什么（≤30 字）`，换行 `【下一步提示】工程师需要做什么（≤40 字）`',
         '   - 发现错误：`【错误提示】第 N 步 异常 — 一句话原因（≤30 字）`，换行 `【修复建议】一句话修正方法（≤40 字）`',
         '   - 需要工程师手动做只读检查时，追加一行 `【建议命令】只读命令`（仅一条，禁止任何变更类命令）',
-        '   - 画面/终端无变化时只回复一行 `【观察】正在等待第 N 步操作…`，不要复述整段方案',
+        '   - 仍在执行/暂无新结果时只回复一行 `【观察】正在等待第 N 步完成…`，不要猜测成功，也不要重复之前的结论',
         '5. 绝不要调用被禁止的工具。',
       ].join('\n'));
       if (this.changePlan) {
@@ -1319,12 +1385,30 @@ class AgentRuntime {
         '4. 用户批准后严格按已批准的计划执行。执行期间若某条命令被判定为高风险，系统会要求用户再次人工确认；未获确认或用户拒绝时任务将立即中断。',
       ].join('\n'));
     }
+    let initialTerminalTail = '';
+    if (this.assistMode && this.terminalStateProvider) {
+      try {
+        const snap = this.terminalStateProvider();
+        if (snap && snap.available && typeof snap.text === 'string') {
+          this.assistTerminalState.lastText = snap.text;
+          this.assistTerminalState.lastRev = Number(snap.rev) || 0;
+          initialTerminalTail = truncateText(snap.text.slice(-4000), 4000).text;
+        }
+      } catch {}
+    }
     const userParts = [`任务：${taskText}`];
     if (this.changePlan) {
       userParts.push(
         this.assistMode
           ? `变更方案《${this.changePlan.name}》内容如下：\n<<<PLAN\n${this.changePlan.content}\nPLAN>>>\n\n当前为辅助变更模式：请先理解方案并拆解步骤、给出第一步操作提示，随后持续只读观察我的手动操作并逐步校验；不要执行任何变更命令。`
           : `变更方案《${this.changePlan.name}》内容如下：\n<<<PLAN\n${this.changePlan.content}\nPLAN>>>\n\n请先理解方案并提交实施命令计划，等待人工确认后再执行。`
+      );
+    }
+    if (this.assistMode) {
+      userParts.push(
+        initialTerminalTail
+          ? `当前 SSH 终端已显示的内容（最近片段，仅供了解初始状态）：\n<<<TERMINAL\n${initialTerminalTail}\nTERMINAL>>>`
+          : '当前 SSH 终端暂无输出。'
       );
     }
     const messages = [
@@ -1804,6 +1888,25 @@ class AgentRuntime {
               }
             } else {
               this._log('info', '等待工程师继续操作…', { step: stepCount, tool: 'assist' });
+            }
+            const activity = await this._waitAssistTerminalActivity({ signal, checkCancel, checkDeadline });
+            if (activity && activity.changed) {
+              messages.push({
+                role: 'user',
+                content: [
+                  '终端出现了新增输出（已去除控制符，以下仅包含自上次观察后的增量）：',
+                  '<<<TERMINAL_DELTA',
+                  activity.delta,
+                  'TERMINAL_DELTA>>>',
+                  todoSummaryText(),
+                  '请据此校验当前步骤并直接回复（无需调用 observe_terminal，除非确需更多历史）：',
+                  '- 若当前步骤已完成：第一行输出【步骤总结】第 N 步 完成 — 已执行内容与关键输出依据；第二行输出【下一步提示】下一步操作；并调用 todo_write 更新步骤状态。',
+                  '- 若发现错误：输出【错误提示】第 N 步 异常 — 原因，以及【修复建议】修正方法。',
+                  '- 若步骤尚未完成：输出【步骤校验】第 N 步 未完成 — 缺少什么，并给出【下一步提示】。',
+                  '- 若命令仍在执行、暂无最终结果：只输出一行【观察】正在等待第 N 步完成…，不要猜测成功。',
+                ].join('\n'),
+              });
+              continue;
             }
             messages.push({
               role: 'user',

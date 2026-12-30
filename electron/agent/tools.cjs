@@ -4,6 +4,7 @@ const { truncateText, redactDeep, redactString } = require('./redact.cjs');
 const { resolveLocalPath } = require('./policy.cjs');
 const { buildOpenDirectoryCommand, parseOpenResult } = require('./desktop-open.cjs');
 const { parseBatch } = require('./commands.cjs');
+const { terminalDelta } = require('./terminal-observe.cjs');
 
 const TOOL_DEFINITIONS = [
   {
@@ -404,12 +405,15 @@ function normalizeResult(name, result) {
 }
 
 class ToolRouter {
-  constructor({ gui, harness, sshProvider, shellProvider, terminalProvider, emit, localRoots, settings } = {}) {
+  constructor({ gui, harness, sshProvider, shellProvider, terminalProvider, terminalStateProvider, assistTerminal, assistMode, emit, localRoots, settings } = {}) {
     this.gui = gui || null;
     this.harness = harness || null;
     this.sshProvider = sshProvider || null;
     this.shellProvider = shellProvider || null;
     this.terminalProvider = terminalProvider || null;
+    this.terminalStateProvider = typeof terminalStateProvider === 'function' ? terminalStateProvider : null;
+    this.assistTerminal = assistTerminal && typeof assistTerminal === 'object' ? assistTerminal : { lastText: '', lastRev: 0 };
+    this.assistMode = Boolean(assistMode);
     this.emit = typeof emit === 'function' ? emit : () => {};
     this.localRoots = localRoots || null;
     this.settings = settings || {};
@@ -539,6 +543,37 @@ class ToolRouter {
           });
         }
         case 'observe_terminal': {
+          if (this.terminalStateProvider) {
+            let snapshot = null;
+            try {
+              snapshot = await this.terminalStateProvider();
+            } catch {
+              snapshot = null;
+            }
+            if (snapshot && snapshot.available && typeof snapshot.text === 'string') {
+              if (this.assistMode) {
+                const state = this.assistTerminal;
+                const sameText = state.lastText === snapshot.text;
+                const sameRev = Number(state.lastRev || 0) === Number(snapshot.rev || 0);
+                if (sameText && sameRev) {
+                  return normalizeResult(name, { success: true, changed: false, output: '', message: '终端自上次观察后无新输出' });
+                }
+                const delta = terminalDelta(state.lastText, snapshot.text);
+                state.lastText = snapshot.text;
+                state.lastRev = Number(snapshot.rev) || 0;
+                if (!delta.trim()) {
+                  return normalizeResult(name, { success: true, changed: false, output: '', message: '终端自上次观察后无新输出' });
+                }
+                return normalizeResult(name, {
+                  success: true,
+                  changed: true,
+                  observedAt: snapshot.lastOutputAt || undefined,
+                  output: truncateText(delta, 8000).text,
+                });
+              }
+              return normalizeResult(name, { success: true, output: truncateText(snapshot.text, 8000).text });
+            }
+          }
           if (this.terminalProvider) {
             const text = await this.terminalProvider();
             return normalizeResult(name, { success: true, output: truncateText(text || '', 8000).text });

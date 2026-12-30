@@ -167,7 +167,7 @@ function assistStepNumber(item: AgentAssistItem) {
 }
 
 function shouldAdvanceLockedAssist(locked: AgentAssistItem, next: AgentAssistItem) {
-  if (next.level === 'ok' || next.advice?.verdict === '通过') return true;
+  if (next.level === 'ok' || next.advice?.verdict === '通过' || next.advice?.verdict === '完成') return true;
   const lockedStep = assistStepNumber(locked);
   const nextStep = assistStepNumber(next);
   return Boolean(nextStep && nextStep > Math.max(lockedStep, 1));

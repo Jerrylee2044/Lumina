@@ -14,6 +14,7 @@ const { parseBatch, parseLine, extractJsonStringField } = require('../electron/a
 const { LuminaMcpServer } = require('../electron/agent/mcp-server.cjs');
 const { TaskChangeTracker, applyRollback, collapsePaths, resolveSftpTarget, runScript } = require('../electron/agent/rollback.cjs');
 const { extractPlanDocument, extractDocxText } = require('../electron/agent/plan-doc.cjs');
+const { sanitizeTerminalText, terminalDelta, looksLikeShellPrompt } = require('../electron/agent/terminal-observe.cjs');
 const {
   createLocalDecider,
   createModelDecider,
@@ -156,7 +157,7 @@ async function main() {
     }
 
     /* ---------------- runtime helpers ---------------- */
-    const makeRuntime = ({ script, handlers = {}, settings = {}, confirm, autoVerify = true, session = {}, timeoutOverrides = {}, decider = null, stream = false, tracker = null, changePlan = null, history = [], assistMode = false }) => {
+    const makeRuntime = ({ script, handlers = {}, settings = {}, confirm, autoVerify = true, session = {}, timeoutOverrides = {}, decider = null, stream = false, tracker = null, changePlan = null, history = [], assistMode = false, terminalStateProvider = null, assistTerminalState = null }) => {
       const calls = [];
       const events = [];
       const audits = [];
@@ -241,6 +242,8 @@ async function main() {
         tools,
         changePlan,
         assistMode,
+        terminalStateProvider,
+        assistTerminalState,
         history,
         audit: { append: (entry) => audits.push(entry) },
         emit: (e) => events.push(e),
@@ -1118,6 +1121,9 @@ async function main() {
       const err = normalizeAssistAdvice('【错误提示】步骤 4 配置文件端口与方案不一致，请修正 LISTEN_PORT=18080。');
       const stepAdvice = normalizeAssistAdvice('【步骤校验】第 1 步：尚未完成，未检测到目录创建；【下一步提示】请手动执行步骤 1。');
       const waitAdvice = normalizeAssistAdvice('【观察】正在等待第 2 步操作…');
+      const summaryAdvice = normalizeAssistAdvice('【步骤总结】第 1 步 完成 — 已创建隔离目录并输出 env.sh OK\n【下一步提示】第 2 步：写入配置');
+      const sanitized = sanitizeTerminalText('\x1b[32muser@host\x1b[0m:~$ echo hi\r\nhi\r\nuser@host:~$ ');
+      const delta = terminalDelta('user@host:~$ ', 'user@host:~$ ls\nfile1\nuser@host:~$ ');
       check(
         'assist advice normalization strips markdown noise and splits verdict/detail/next/command into concise structured fields',
         messy && messy.level === 'ok' && messy.advice.verdict === '通过' && messy.advice.stepLabel === '第 3 步' &&
@@ -1130,8 +1136,72 @@ async function main() {
           stepAdvice && stepAdvice.level === 'warn' && stepAdvice.advice.detail === '未检测到目录创建' &&
           !stepAdvice.advice.detail.includes('未完成') &&
           waitAdvice && waitAdvice.advice.kind === 'observe' && waitAdvice.advice.stepLabel === '第 2 步' &&
-          waitAdvice.text.startsWith('【观察】'),
-        JSON.stringify({ messy, err, stepAdvice, waitAdvice })
+          waitAdvice.text.startsWith('【观察】') &&
+          summaryAdvice && summaryAdvice.level === 'ok' && summaryAdvice.advice.verdict === '完成' &&
+          summaryAdvice.advice.stepLabel === '第 1 步' && summaryAdvice.text.startsWith('【步骤校验】第 1 步 完成') &&
+          sanitized === 'user@host:~$ echo hi\nhi\nuser@host:~$' &&
+          delta.includes('ls') && delta.includes('file1') &&
+          looksLikeShellPrompt('user@host:~$ ') && !looksLikeShellPrompt('user@host:~$ ls'),
+        JSON.stringify({ messy, err, stepAdvice, waitAdvice, summaryAdvice, sanitized, delta })
+      );
+    }
+
+    /* ---------------- runtime: assist terminal delta wake ---------------- */
+    {
+      const terminal = { available: true, rev: 1, lastOutputAt: Date.now(), text: 'user@host:~$ ' };
+      const shared = { lastText: '', lastRev: 0 };
+      const assistRun = makeRuntime({
+        script: [
+          { content: '【步骤校验】第 1 步 未完成 — 等待执行；【下一步提示】请执行步骤 1', toolCalls: [] },
+          { content: '【步骤总结】第 1 步 完成 — 已创建演示目录并输出目录信息；【下一步提示】第 2 步：写入配置文件', toolCalls: [] },
+        ],
+        settings: { safetyMode: 'full', assistPollMs: 5, maxSteps: 8 },
+        changePlan: { name: 'assist.md', content: '# 步骤\n1. mkdir' },
+        assistMode: true,
+        terminalStateProvider: () => terminal,
+        assistTerminalState: shared,
+      });
+      const waitFor = async (fn, ms = 4000) => {
+        const start = Date.now();
+        while (Date.now() - start < ms) {
+          if (fn()) return true;
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+        return false;
+      };
+      const runPromise = assistRun.runtime.run('');
+      const firstReady = await waitFor(() => assistRun.events.some((e) => e.type === 'assist' && String(e.text).includes('第 1 步 未完成')));
+      const callsAfterFirst = assistRun.modelCalls.length;
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      const callsWhileIdle = assistRun.modelCalls.length;
+      terminal.text = 'user@host:~$ mkdir -p /tmp/demo-assist\nuser@host:~$ ls -ld /tmp/demo-assist\ndrwxr-xr-x 2 user user 4096 /tmp/demo-assist\nuser@host:~$ ';
+      terminal.rev = 2;
+      terminal.lastOutputAt = Date.now();
+      const secondReady = await waitFor(
+        () => assistRun.events.some((e) => e.type === 'assist' && String(e.text).includes('第 1 步 完成')),
+        5000
+      );
+      assistRun.runtime.cancel();
+      const res = await runPromise;
+      const deltaCall = assistRun.modelCalls.find((c) =>
+        c.messages.some((m) => m.role === 'user' && String(m.content).includes('TERMINAL_DELTA'))
+      );
+      const deltaMessage = deltaCall
+        ? deltaCall.messages.find((m) => m.role === 'user' && String(m.content).includes('TERMINAL_DELTA'))
+        : null;
+      check(
+        'assist mode waits for terminal activity, injects only the new terminal delta with todo state, and supports step completion summaries',
+        firstReady &&
+          callsAfterFirst === 1 &&
+          callsWhileIdle === 1 &&
+          secondReady &&
+          deltaMessage &&
+          String(deltaMessage.content).includes('mkdir -p /tmp/demo-assist') &&
+          String(deltaMessage.content).includes('drwxr-xr-x') &&
+          String(deltaMessage.content).includes('步骤总结') &&
+          !String(deltaMessage.content).includes('# 步骤') &&
+          res.status === 'cancelled',
+        JSON.stringify({ firstReady, callsAfterFirst, callsWhileIdle, secondReady, status: res.status, calls: assistRun.modelCalls.length })
       );
     }
 

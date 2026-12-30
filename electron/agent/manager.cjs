@@ -312,6 +312,14 @@ class AgentManager {
       if (!this.sshTerminalManager || typeof this.sshTerminalManager.getRecentOutputByConnection !== 'function') return '';
       return this.sshTerminalManager.getRecentOutputByConnection(connectionId) || '';
     };
+    const terminalStateProvider =
+      protocol === 'ssh'
+        ? () => {
+            if (!this.sshTerminalManager || typeof this.sshTerminalManager.getOutputSnapshotByConnection !== 'function') return null;
+            return this.sshTerminalManager.getOutputSnapshotByConnection(connectionId);
+          }
+        : null;
+    const assistTerminalState = { lastText: '', lastRev: 0 };
 
     const rdpSessionProvider = () => {
       if (protocol !== 'rdp' || !connectionId || !this.agentRdpManager) return null;
@@ -343,6 +351,9 @@ class AgentManager {
       sshProvider: getSshAdapter,
       shellProvider: async () => (shellExecutor && shellExecutor.hasSession() ? shellExecutor : null),
       terminalProvider,
+      terminalStateProvider,
+      assistTerminal: assistTerminalState,
+      assistMode: Boolean(options.assistMode),
       localRoots,
       settings: agentConfig,
     });
@@ -438,6 +449,8 @@ class AgentManager {
       history: this.histories.get(sessionId) || [],
       changePlan: options.changePlan || null,
       assistMode: Boolean(options.assistMode),
+      terminalStateProvider,
+      assistTerminalState,
       emit: emitToRenderer,
       confirm,
       settings: {
