@@ -292,6 +292,7 @@
   - 修复执行日志右键菜单被 Agent 面板 `backdrop-filter`/`overflow:hidden` 裁剪导致实际窗口不可见的问题：菜单改用 `createPortal` 挂载到 `document.body`，坐标按视口限制。
 - `test-agent-core` 116 项通过（MCP serverInfo 名称断言更新为 `lumina`）；`e2e-agent` 21 项、`e2e-agent-ssh` 5 项、打包冒烟 3 项通过。
 - 说明：GitHub 远端仓库 `Jerrylee2044/lumina-vnc` 及其描述需在登录 `gh` 后通过网页/API 重命名为 `Lumina` 并更新描述；本地 remote 暂保持可用地址。
+- 重新整理 README：按功能亮点、界面预览、安装运行、连接与协议、远程会话 Agent、快捷键、数据与安全、常见问题、已知限制、开发与测试重新组织，压缩冗长细节并同步最新辅助变更与日志右键复制能力（`npm test` 十二项合计 273 项）。
 
 ### 测试与验证演进
 
